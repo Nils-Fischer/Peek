@@ -12,6 +12,9 @@ enum PeekWeb {
     /// notebooks often link their own images from a folder of that name.
     static let assetBase = "peek://local/_peek/"
     static let assetPrefix = "/_peek/"
+    /// Output images, served from memory (`RenderedNotebook.images`).
+    static let imageBase = "peek://local/_img/"
+    static let imagePrefix = "/_img/"
     static let documentURL = URL(string: "peek://local/index.html")!
 }
 
@@ -92,15 +95,26 @@ public final class PeekWebController: NSObject {
         prepared = loadDocument()
     }
 
-    /// Show `html` and return once it has loaded (avoids a blank flash in Quick Look).
-    /// Also returns when the load fails, is replaced, or the task is cancelled.
+    /// Show a rendered notebook and return once it has loaded (avoids a blank
+    /// flash in Quick Look). Also returns when the load fails, is replaced,
+    /// or the task is cancelled.
+    public func load(_ notebook: RenderedNotebook) async {
+        await load(html: notebook.html, images: notebook.images)
+    }
+
+    /// Show an HTML document that embeds its images; see `load(_:)`.
     public func load(html: String) async {
+        await load(html: html, images: [:])
+    }
+
+    private func load(html: String, images: [String: RenderedNotebook.Image]) async {
         started = true
         loadCount += 1
         let id = loadCount
         await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
                 finishPendingLoad()
+                handler.images = images
                 handler.document = Data(html.utf8)
                 let navigation = prepared ?? loadDocument()
                 prepared = nil
@@ -194,6 +208,7 @@ private final class SchemeHandler: NSObject, WKURLSchemeHandler {
     }
     var resourceFolder: URL?
     var onMissing: (() -> Void)?
+    var images: [String: RenderedNotebook.Image] = [:]
     private var waiting: [any WKURLSchemeTask] = []
     private var cache: [String: Data] = [:]
     private let webRoot = Bundle.module.url(forResource: "Web", withExtension: nil)!
@@ -207,6 +222,12 @@ private final class SchemeHandler: NSObject, WKURLSchemeHandler {
                 respond(task, url: url, data: document, mime: "text/html", encoding: "utf-8")
             } else {
                 waiting.append(task)
+            }
+        } else if path.hasPrefix(PeekWeb.imagePrefix) {
+            if let image = images[String(path.dropFirst(PeekWeb.imagePrefix.count))] {
+                respond(task, url: url, data: image.data, mime: image.mime, encoding: nil)
+            } else {
+                task.didFailWithError(URLError(.fileDoesNotExist))
             }
         } else if path.hasPrefix(PeekWeb.assetPrefix) {
             if let data = asset(String(path.dropFirst(PeekWeb.assetPrefix.count))) {

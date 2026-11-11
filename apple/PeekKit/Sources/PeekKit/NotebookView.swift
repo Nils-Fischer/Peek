@@ -8,7 +8,7 @@ public struct NotebookView: View {
     let data: Data
     let title: String?
     let fileURL: URL?
-    @State private var html: String?
+    @State private var notebook: RenderedNotebook?
     @State private var failure: String?
     /// Allowed folder that holds the notebook, with access started.
     @State private var folder: URL?
@@ -31,23 +31,23 @@ public struct NotebookView: View {
                     "Cannot Show Notebook", systemImage: "exclamationmark.triangle",
                     description: Text(failure))
             } else {
-                HTMLView(html: html, folder: folder) {
+                HTMLView(notebook: notebook, folder: folder) {
                     if folder == nil, fileURL != nil { needsFolder = true }
                 }
-                .overlay { if html == nil { ProgressView() } }
+                .overlay { if notebook == nil { ProgressView() } }
                 .safeAreaInset(edge: .top) { if needsFolder { folderBar } }
             }
         }
         .task(id: data) {
             let (data, title) = (data, title)
-            (html, failure) = (nil, nil)
+            (notebook, failure) = (nil, nil)
             let result = await Task.detached(priority: .userInitiated) {
-                Result { try PeekRenderer.notebookHTML(data, title: title, remoteImages: true) }
+                Result { try PeekRenderer.render(data, title: title, remoteImages: true) }
             }.value
             // A newer `data` cancels this task; its render must not win.
             guard !Task.isCancelled else { return }
             switch result {
-            case .success(let rendered): html = rendered
+            case .success(let rendered): notebook = rendered
             case .failure(let error): failure = error.localizedDescription
             }
         }
@@ -106,21 +106,21 @@ private final class HTMLCoordinator {
         Task { web.prepare() }
     }
 
-    func update(html: String?, folder: URL?, onMissing: @escaping () -> Void) {
+    func update(notebook: RenderedNotebook?, folder: URL?, onMissing: @escaping () -> Void) {
         web.onMissingResource = onMissing
         if web.resourceFolder != folder?.standardizedFileURL {
             web.resourceFolder = folder
             if shown != nil { web.reload() }
         }
-        guard let html, html != shown else { return }
-        shown = html
-        Task { await web.load(html: html) }
+        guard let notebook, notebook.html != shown else { return }
+        shown = notebook.html
+        Task { await web.load(notebook) }
     }
 }
 
 #if os(macOS)
 private struct HTMLView: NSViewRepresentable {
-    let html: String?
+    let notebook: RenderedNotebook?
     let folder: URL?
     let onMissing: () -> Void
     func makeCoordinator() -> HTMLCoordinator { HTMLCoordinator() }
@@ -129,12 +129,12 @@ private struct HTMLView: NSViewRepresentable {
         return context.coordinator.web.webView
     }
     func updateNSView(_ view: WKWebView, context: Context) {
-        context.coordinator.update(html: html, folder: folder, onMissing: onMissing)
+        context.coordinator.update(notebook: notebook, folder: folder, onMissing: onMissing)
     }
 }
 #else
 private struct HTMLView: UIViewRepresentable {
-    let html: String?
+    let notebook: RenderedNotebook?
     let folder: URL?
     let onMissing: () -> Void
     func makeCoordinator() -> HTMLCoordinator { HTMLCoordinator() }
@@ -143,7 +143,7 @@ private struct HTMLView: UIViewRepresentable {
         return context.coordinator.web.webView
     }
     func updateUIView(_ view: WKWebView, context: Context) {
-        context.coordinator.update(html: html, folder: folder, onMissing: onMissing)
+        context.coordinator.update(notebook: notebook, folder: folder, onMissing: onMissing)
     }
 }
 #endif

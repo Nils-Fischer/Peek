@@ -3,24 +3,39 @@
 
 use std::ffi::{CStr, CString, c_char};
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::ptr::null_mut;
 
-/// Exactly one field is non-null. Free both with [`peek_free_string`].
+/// An output image that the HTML links at `image_base` + `path`.
+#[repr(C)]
+pub struct PeekImage {
+    pub path: *mut c_char,
+    /// Static; not freed.
+    pub mime: *const c_char,
+    pub data: *mut u8,
+    pub len: usize,
+}
+
+/// Exactly one of `html` and `error` is non-null. Free with
+/// [`peek_free_result`].
 #[repr(C)]
 pub struct PeekRenderResult {
     pub html: *mut c_char,
     pub error: *mut c_char,
+    pub images: *mut PeekImage,
+    pub image_count: usize,
 }
 
 /// Render notebook JSON (`json`, `len` bytes) to an HTML document.
 ///
 /// # Safety
-/// `json` must point to `len` readable bytes. `asset_base` and `title` must be
-/// null or valid NUL-terminated UTF-8 strings.
+/// `json` must point to `len` readable bytes. `asset_base`, `image_base` and
+/// `title` must be null or valid NUL-terminated UTF-8 strings.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn peek_render_notebook(
     json: *const u8,
     len: usize,
     asset_base: *const c_char,
+    image_base: *const c_char,
     title: *const c_char,
     remote_images: bool,
 ) -> PeekRenderResult {
@@ -35,31 +50,81 @@ pub unsafe extern "C" fn peek_render_notebook(
         let opts = nbhtml::Options {
             // SAFETY: caller guarantees null or valid C strings.
             asset_base: unsafe { opt_string(asset_base) },
+            image_base: unsafe { opt_string(image_base) },
             title: unsafe { opt_string(title) },
             remote_images,
         };
-        nbhtml::render_notebook(text, &opts).map_err(|e| e.to_string())
+        nbhtml::render(text, &opts).map_err(|e| e.to_string())
     }));
 
+    let failure = |msg: String| PeekRenderResult {
+        html: null_mut(),
+        error: c_string(msg),
+        images: null_mut(),
+        image_count: 0,
+    };
     match outcome {
-        Ok(Ok(html)) => PeekRenderResult { html: c_string(html), error: std::ptr::null_mut() },
-        Ok(Err(msg)) => PeekRenderResult { html: std::ptr::null_mut(), error: c_string(msg) },
-        Err(_) => PeekRenderResult {
-            html: std::ptr::null_mut(),
-            error: c_string("internal error while rendering".into()),
-        },
+        Ok(Ok(rendered)) => {
+            let images: Box<[PeekImage]> = rendered
+                .images
+                .into_iter()
+                .map(|image| {
+                    let data = Box::into_raw(image.data.into_boxed_slice());
+                    PeekImage {
+                        path: c_string(image.path),
+                        mime: static_mime(image.mime).as_ptr(),
+                        len: data.len(),
+                        data: data.cast(),
+                    }
+                })
+                .collect();
+            let image_count = images.len();
+            PeekRenderResult {
+                html: c_string(rendered.html),
+                error: null_mut(),
+                images: Box::into_raw(images).cast(),
+                image_count,
+            }
+        }
+        Ok(Err(msg)) => failure(msg),
+        Err(_) => failure("internal error while rendering".into()),
     }
 }
 
-/// Free a string returned by this library. Null is a no-op.
+/// Free everything in a result from [`peek_render_notebook`].
 ///
 /// # Safety
-/// `s` must be null or a pointer returned by this library, freed only once.
+/// `result` must come from this library and be freed only once.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn peek_free_string(s: *mut c_char) {
+pub unsafe extern "C" fn peek_free_result(result: PeekRenderResult) {
+    // SAFETY: every pointer below came from `into_raw` in this library.
+    unsafe {
+        free_string(result.html);
+        free_string(result.error);
+        if !result.images.is_null() {
+            let images = Box::from_raw(std::ptr::slice_from_raw_parts_mut(result.images, result.image_count));
+            for image in images.iter() {
+                free_string(image.path);
+                drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(image.data, image.len)));
+            }
+        }
+    }
+}
+
+unsafe fn free_string(s: *mut c_char) {
     if !s.is_null() {
         // SAFETY: `s` came from `CString::into_raw` in this library.
         drop(unsafe { CString::from_raw(s) });
+    }
+}
+
+fn static_mime(mime: &str) -> &'static CStr {
+    match mime {
+        "image/png" => c"image/png",
+        "image/jpeg" => c"image/jpeg",
+        "image/gif" => c"image/gif",
+        "image/webp" => c"image/webp",
+        _ => c"application/octet-stream",
     }
 }
 

@@ -33,12 +33,42 @@ pub struct Options {
     /// network requests. When off, Markdown images from the web show their
     /// alt text instead.
     pub remote_images: bool,
+    /// URL that output images are served under, with a trailing slash. When
+    /// set, [`render`] returns them as bytes in [`Rendered::images`] and the
+    /// page links them, lazily loaded, instead of embedding base64 `data:`
+    /// URIs: WebKit loads image-heavy notebooks about twice as fast.
+    pub image_base: Option<String>,
+}
+
+/// A rendered notebook and the output images its HTML links.
+#[derive(Debug)]
+pub struct Rendered {
+    pub html: String,
+    pub images: Vec<Image>,
+}
+
+/// An output image, served at `Options::image_base` + `path`.
+#[derive(Debug)]
+pub struct Image {
+    pub path: String,
+    pub mime: &'static str,
+    pub data: Vec<u8>,
+}
+
+/// What rendering one cell found besides its HTML.
+#[derive(Default)]
+struct Found {
+    cell: usize,
+    /// The cell may hold TeX for KaTeX.
+    math: bool,
+    images: Vec<Image>,
 }
 
 /// Settings every cell needs.
 struct Ctx<'a> {
     lang: &'a str,
     remote_images: bool,
+    image_base: Option<&'a str>,
 }
 
 #[derive(Debug)]
@@ -56,32 +86,42 @@ impl std::fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-/// Parse notebook JSON and render it to a full HTML document.
+/// Parse notebook JSON and render it to a full HTML document, with images
+/// embedded (`opts.image_base` is ignored).
 pub fn render_notebook(json: &str, opts: &Options) -> Result<String, Error> {
+    let opts = Options { image_base: None, ..opts.clone() };
+    render(json, &opts).map(|r| r.html)
+}
+
+/// Like [`render_notebook`], but output images come apart in
+/// [`Rendered::images`] when `opts.image_base` is set.
+pub fn render(json: &str, opts: &Options) -> Result<Rendered, Error> {
     let nb: Notebook = serde_json::from_str(json).map_err(Error::Parse)?;
-    Ok(render(&nb, opts))
+    Ok(render_parsed(&nb, opts))
 }
 
 /// Cells render in parallel; nearly all the time goes to highlighting.
-fn render(nb: &Notebook, opts: &Options) -> String {
+fn render_parsed(nb: &Notebook, opts: &Options) -> Rendered {
     let lang = notebook_language(nb);
-    let ctx = Ctx { lang: &lang, remote_images: opts.remote_images };
-    let cells: Vec<(String, bool)> = nb
+    let ctx = Ctx { lang: &lang, remote_images: opts.remote_images, image_base: opts.image_base.as_deref() };
+    let cells: Vec<(String, Found)> = nb
         .cells
         .par_iter()
-        .map(|cell| {
-            let (mut html, mut math) = (String::new(), false);
-            render_cell(&mut html, &mut math, cell, &ctx);
-            (html, math)
+        .enumerate()
+        .map(|(i, cell)| {
+            let (mut html, mut found) = (String::new(), Found { cell: i, ..Found::default() });
+            render_cell(&mut html, &mut found, cell, &ctx);
+            (html, found)
         })
         .collect();
     let mut body = String::with_capacity(cells.iter().map(|(h, _)| h.len()).sum());
-    let mut math = false;
-    for (html, m) in cells {
+    let (mut math, mut images) = (false, Vec::new());
+    for (html, found) in cells {
         body.push_str(&html);
-        math |= m;
+        math |= found.math;
+        images.extend(found.images);
     }
-    document(&body, opts, math)
+    Rendered { html: document(&body, opts, math), images }
 }
 
 fn notebook_language(nb: &Notebook) -> String {
@@ -98,8 +138,7 @@ fn notebook_language(nb: &Notebook) -> String {
     }
 }
 
-/// `math`: set when the cell may hold TeX for KaTeX.
-fn render_cell(out: &mut String, math: &mut bool, cell: &Cell, ctx: &Ctx) {
+fn render_cell(out: &mut String, found: &mut Found, cell: &Cell, ctx: &Ctx) {
     let height = estimate_height(cell);
     let open = |out: &mut String, kind: &str| {
         let _ = write!(out, r#"<div class="cell {kind}" style="contain-intrinsic-size:auto {height}px">"#);
@@ -108,7 +147,7 @@ fn render_cell(out: &mut String, math: &mut bool, cell: &Cell, ctx: &Ctx) {
         Cell::Markdown { source, attachments } => {
             open(out, "markdown");
             out.push_str(r#"<div class="prompt"></div><div class="md">"#);
-            out.push_str(&markdown::to_html(source, math, ctx.remote_images, attachments));
+            out.push_str(&markdown::to_html(source, &mut found.math, ctx.remote_images, attachments));
             out.push_str("</div></div>\n");
         }
         Cell::Raw { source } => {
@@ -140,7 +179,7 @@ fn render_cell(out: &mut String, math: &mut bool, cell: &Cell, ctx: &Ctx) {
                     }
                     render_stream(out, name, &joined);
                 } else {
-                    render_output(out, math, ctx, &outputs[i]);
+                    render_output(out, found, ctx, &outputs[i]);
                     i += 1;
                 }
             }
@@ -154,7 +193,7 @@ fn prompt_count(n: Option<u64>) -> String {
     n.map_or_else(|| "\u{a0}".to_string(), |n| n.to_string())
 }
 
-fn render_output(out: &mut String, math: &mut bool, ctx: &Ctx, output: &Output) {
+fn render_output(out: &mut String, found: &mut Found, ctx: &Ctx, output: &Output) {
     match output {
         Output::Stream { name, text } => render_stream(out, name, text),
         Output::ExecuteResult { data, metadata, execution_count } => {
@@ -163,12 +202,12 @@ fn render_output(out: &mut String, math: &mut bool, ctx: &Ctx, output: &Output) 
                 r#"<div class="prompt out">[{}]:</div><div class="output result">"#,
                 prompt_count(*execution_count)
             );
-            render_bundle(out, math, ctx, data, metadata);
+            render_bundle(out, found, ctx, data, metadata);
             out.push_str("</div>");
         }
         Output::DisplayData { data, metadata } => {
             out.push_str(r#"<div class="prompt"></div><div class="output display">"#);
-            render_bundle(out, math, ctx, data, metadata);
+            render_bundle(out, found, ctx, data, metadata);
             out.push_str("</div>");
         }
         Output::Error { ename, evalue, traceback } => {
@@ -213,11 +252,11 @@ const NEEDS_JS: &[&str] = &[
 
 /// Pick the richest MIME type we can show, in Jupyter's priority order
 /// (minus `application/javascript`, which never runs here).
-fn render_bundle(out: &mut String, math: &mut bool, ctx: &Ctx, data: &MimeBundle, meta: &HashMap<String, Value>) {
+fn render_bundle(out: &mut String, found: &mut Found, ctx: &Ctx, data: &MimeBundle, meta: &HashMap<String, Value>) {
     if data.mimes().any(|k| NEEDS_JS.iter().any(|p| k.starts_with(p))) {
-        render_needs_js(out, data, meta);
+        render_needs_js(out, found, ctx, data, meta);
     } else if let Some(html) = data.text("text/html") {
-        *math |= may_have_tex(&html);
+        found.math |= may_have_tex(&html);
         // Custom-styled HTML usually assumes a white page; show it on a light
         // card. pandas tables follow the page theme.
         let class = if html.contains("<style") && !html.contains(r#"class="dataframe""#) {
@@ -227,28 +266,58 @@ fn render_bundle(out: &mut String, math: &mut bool, ctx: &Ctx, data: &MimeBundle
         };
         let _ = write!(out, r#"<div class="{class}">{html}</div>"#);
     } else if let Some(md) = data.text("text/markdown") {
-        let html = markdown::to_html(&md, math, ctx.remote_images, &HashMap::new());
+        let html = markdown::to_html(&md, &mut found.math, ctx.remote_images, &HashMap::new());
         let _ = write!(out, r#"<div class="md">{html}</div>"#);
     } else if let Some(tex) = data.text("text/latex") {
-        *math = true;
+        found.math = true;
         let _ = write!(out, r#"<div class="latex">{}</div>"#, escape(&latex_as_display(&tex)));
-    } else if render_image(out, data, meta) {
+    } else if render_image(out, found, ctx, data, meta) {
     } else if let Some(text) = data.text("text/plain") {
         let _ = write!(out, "<pre>{}</pre>", ansi::to_html(&text));
     }
 }
 
 /// The richest image in `data`, if any, at the size in `meta` (IPython's
-/// retina figures store pixels at twice their displayed size).
-fn render_image(out: &mut String, data: &MimeBundle, meta: &HashMap<String, Value>) -> bool {
+/// retina figures store pixels at twice their displayed size). With
+/// `ctx.image_base`, a raster image is decoded into `found.images` and
+/// linked; otherwise it is embedded as a `data:` URI.
+fn render_image(out: &mut String, found: &mut Found, ctx: &Ctx, data: &MimeBundle, meta: &HashMap<String, Value>) -> bool {
     let Some((mime, src)) = image_data_uri(data) else { return false };
-    let size = match ipynb::image_size(meta, mime) {
+    let mut size = ipynb::image_size(meta, mime);
+    let linked = ctx.image_base.filter(|_| mime != "image/svg+xml").and_then(|base| {
+        let b64 = src.split_once(',')?.1;
+        let bytes = base64::engine::general_purpose::STANDARD.decode(b64).ok()?;
+        size = size.or_else(|| png_size(&bytes).map(|(w, h)| (w, Some(h))));
+        let ext = mime.trim_start_matches("image/").replace("jpeg", "jpg");
+        let path = format!("{}-{}.{ext}", found.cell, found.images.len());
+        let url = format!("{base}{path}");
+        found.images.push(Image { path, mime, data: bytes });
+        Some(url)
+    });
+    let size = match size {
         Some((w, Some(h))) => format!(r#" width="{w}" height="{h}""#),
         Some((w, None)) => format!(r#" width="{w}""#),
         None => String::new(),
     };
-    let _ = write!(out, r#"<img alt="" src="{}"{size}>"#, escape(&src));
+    match linked {
+        Some(url) => {
+            let _ = write!(out, r#"<img alt="" src="{}" loading="lazy" decoding="async"{size}>"#, escape(&url));
+        }
+        None => {
+            let _ = write!(out, r#"<img alt="" src="{}"{size}>"#, escape(&src));
+        }
+    }
     true
+}
+
+/// Pixel size from a PNG header, so the page keeps its layout while the
+/// image loads.
+fn png_size(png: &[u8]) -> Option<(u64, u64)> {
+    if png.get(..8)? != b"\x89PNG\r\n\x1a\n" || png.get(12..16)? != b"IHDR" {
+        return None;
+    }
+    let be = |at: usize| png.get(at..at + 4).map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]) as u64);
+    Some((be(16)?, be(20)?))
 }
 
 /// The richest image in `data` as a `data:` URI. SVG becomes base64 too:
@@ -266,8 +335,8 @@ pub(crate) fn image_data_uri(data: &MimeBundle) -> Option<(&'static str, String)
 
 /// A widget or interactive chart. Show a static image if the notebook saved
 /// one, else readable text (such as a tqdm progress line), else a note.
-fn render_needs_js(out: &mut String, data: &MimeBundle, meta: &HashMap<String, Value>) {
-    if render_image(out, data, meta) {
+fn render_needs_js(out: &mut String, found: &mut Found, ctx: &Ctx, data: &MimeBundle, meta: &HashMap<String, Value>) {
+    if render_image(out, found, ctx, data, meta) {
         return;
     }
     // A repr such as `HBox(children=(…))` or `alt.Chart(…)` is not useful.

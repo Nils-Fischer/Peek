@@ -24,6 +24,7 @@ fn main() -> ExitCode {
         asset_base: assets.canonicalize().ok().map(|p| file_url(&p)),
         title: Path::new(&input).file_name().map(|n| n.to_string_lossy().into_owned()),
         remote_images: true,
+        image_base: None,
     };
 
     match nbhtml::render_notebook(&json, &opts) {

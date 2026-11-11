@@ -190,6 +190,39 @@ fn image_sizes_attachments_and_odd_streams() {
     assert!(html.contains("odd stream"));
 }
 
+/// With an image base, output images come apart as bytes and the page links
+/// them lazily, with their size, instead of embedding base64.
+#[test]
+fn output_images_can_be_served_apart() {
+    // A 3×2 PNG header is enough for the size.
+    let png = [&b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR"[..], &3u32.to_be_bytes(), &2u32.to_be_bytes()].concat();
+    let b64 = base64_encode(&png);
+    let nb = serde_json::json!({
+        "cells": [{"cell_type": "code", "metadata": {}, "execution_count": 1, "source": "", "outputs": [
+            {"output_type": "display_data", "metadata": {}, "data": {"image/png": b64}}]}],
+        "metadata": {}, "nbformat": 4, "nbformat_minor": 5,
+    });
+    let opts = Options { image_base: Some("peek://local/_img/".into()), ..Default::default() };
+    let rendered = nbhtml::render(&nb.to_string(), &opts).unwrap();
+    assert_eq!(rendered.images.len(), 1);
+    assert_eq!(rendered.images[0].data, png);
+    assert!(rendered.html.contains(&format!(
+        r#"<img alt="" src="peek://local/_img/{}" loading="lazy" decoding="async" width="3" height="2">"#,
+        rendered.images[0].path
+    )));
+    assert!(!rendered.html.contains("base64"));
+    // The plain call still embeds.
+    assert!(render_notebook(&nb.to_string(), &opts).unwrap().contains("data:image/png;base64,"));
+}
+
+fn base64_encode(bytes: &[u8]) -> String {
+    const A: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    bytes.chunks(3).map(|c| {
+        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+        (0..4).map(|i| if i <= c.len() { A[(n >> (18 - 6 * i) & 63) as usize] as char } else { '=' }).collect::<String>()
+    }).collect()
+}
+
 #[test]
 fn invalid_json_is_an_error() {
     assert!(render_notebook("{ not json", &Options::default()).is_err());
