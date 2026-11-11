@@ -127,6 +127,7 @@ fn ipython_magics_are_highlighted() {
         "%matplotlib inline\n!pip install numpy\nfiles = !ls\ns = \"\"\"\n%not_magic\n\"\"\"\n",
         "%%bash\necho hi\n",
         "%%writefile q.sql\nSELECT 1;\n",
+        "s = 'a' \\\n% b\n",
     ];
     let nb = serde_json::json!({
         "cells": cells.iter().map(|c| serde_json::json!(
@@ -141,6 +142,7 @@ fn ipython_magics_are_highlighted() {
     assert!(html.contains(r#"<span class="k">%%bash</span>"#));
     assert!(html.contains(r#"<span class="f">echo</span> hi"#), "cell magic body as bash");
     assert!(html.contains(r#"<span class="k">SELECT</span>"#), "writefile body by extension");
+    assert!(!html.contains(r#"<span class="k">%</span>"#), "after a line continuation, % is modulo");
 }
 
 /// Scripts do not run, so widgets and interactive charts get a static
@@ -221,6 +223,45 @@ fn base64_encode(bytes: &[u8]) -> String {
         let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
         (0..4).map(|i| if i <= c.len() { A[(n >> (18 - 6 * i) & 63) as usize] as char } else { '=' }).collect::<String>()
     }).collect()
+}
+
+/// Sizes, attachments and fields come from an untrusted file.
+#[test]
+fn untrusted_fields_are_bounded() {
+    let png = "iVBORw0KGgo=";
+    let big = "A".repeat(100_000);
+    let markdown = |source: String, attachments: serde_json::Value| serde_json::json!(
+        {"cell_type": "markdown", "metadata": {}, "source": source, "attachments": attachments});
+    let nb = serde_json::json!({
+        "cells": [
+            // Many references to one attachment.
+            markdown("![x](attachment:big.png) ".repeat(600), serde_json::json!({"big.png": {"image/png": big}})),
+            // Names that share a prefix; data that is not base64.
+            markdown("<img src=\"attachment:a.png2\"> <img src=\"attachment:bad.png\">".into(), serde_json::json!({
+                "a.png": {"image/png": "QQ=="}, "a.png2": {"image/png": png},
+                "bad.png": {"image/png": "AAAA\" onerror=\"alert(1)"}})),
+            markdown("null attachments".into(), serde_json::Value::Null),
+            {"cell_type": "code", "metadata": {}, "execution_count": 1, "source": "", "outputs": [
+                {"output_type": "display_data", "data": {"image/png": png},
+                 "metadata": {"image/png": {"width": 1e30, "height": 18446744073709551615u64}}},
+                {"output_type": "display_data", "data": {"text/plain": "null metadata"}, "metadata": null},
+            ]},
+        ],
+        "metadata": {}, "nbformat": 4, "nbformat_minor": 5,
+    })
+    .to_string();
+
+    let html = render_notebook(&nb, &Options::default()).unwrap();
+    assert!(html.len() < 40 << 20, "embedded attachment data is capped, got {} bytes", html.len());
+    assert!(html.contains(&format!(r#"<img src="data:image/png;base64,{png}">"#)), "a.png2, not a.png");
+    assert!(!html.contains("onerror"));
+    assert!(html.contains("null attachments") && html.contains("null metadata"));
+    assert!(html.contains(r#"width="16384" height="16384""#), "sizes clamped");
+
+    let opts = Options { image_base: Some("peek://local/_img/".into()), ..Default::default() };
+    let rendered = nbhtml::render(&nb, &opts).unwrap();
+    let big_bytes = 75_000; // 100 000 base64 characters
+    assert_eq!(rendered.images.iter().filter(|i| i.data.len() == big_bytes).count(), 1, "stored once");
 }
 
 #[test]

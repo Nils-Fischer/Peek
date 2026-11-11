@@ -62,7 +62,16 @@ struct Found {
     /// The cell may hold TeX for KaTeX.
     math: bool,
     images: Vec<Image>,
+    /// Attachment name → its path in `images`, so each is stored once.
+    attachment_paths: HashMap<String, String>,
+    /// Bytes of attachment `data:` URIs written so far (without an image base).
+    inlined: usize,
 }
+
+/// Most attachment data one Markdown cell may embed. Each reference to an
+/// attachment repeats its data, so without a limit a small notebook could
+/// produce gigabytes of HTML.
+const INLINE_LIMIT: usize = 32 << 20;
 
 /// Settings every cell needs.
 struct Ctx<'a> {
@@ -147,7 +156,10 @@ fn render_cell(out: &mut String, found: &mut Found, cell: &Cell, ctx: &Ctx) {
         Cell::Markdown { source, attachments } => {
             open(out, "markdown");
             out.push_str(r#"<div class="prompt"></div><div class="md">"#);
-            out.push_str(&markdown::to_html(source, &mut found.math, ctx.remote_images, attachments));
+            let mut math = found.math;
+            let mut attachment = |name: &str| attachment_url(found, ctx, attachments, name);
+            out.push_str(&markdown::to_html(source, &mut math, ctx.remote_images, &mut attachment));
+            found.math = math;
             out.push_str("</div></div>\n");
         }
         Cell::Raw { source } => {
@@ -266,7 +278,7 @@ fn render_bundle(out: &mut String, found: &mut Found, ctx: &Ctx, data: &MimeBund
         };
         let _ = write!(out, r#"<div class="{class}">{html}</div>"#);
     } else if let Some(md) = data.text("text/markdown") {
-        let html = markdown::to_html(&md, &mut found.math, ctx.remote_images, &HashMap::new());
+        let html = markdown::to_html(&md, &mut found.math, ctx.remote_images, &mut |_| None);
         let _ = write!(out, r#"<div class="md">{html}</div>"#);
     } else if let Some(tex) = data.text("text/latex") {
         found.math = true;
@@ -285,20 +297,20 @@ fn render_image(out: &mut String, found: &mut Found, ctx: &Ctx, data: &MimeBundl
     let Some((mime, src)) = image_data_uri(data) else { return false };
     let mut size = ipynb::image_size(meta, mime);
     let linked = ctx.image_base.filter(|_| mime != "image/svg+xml").and_then(|base| {
-        let b64 = src.split_once(',')?.1;
-        let bytes = base64::engine::general_purpose::STANDARD.decode(b64).ok()?;
-        size = size.or_else(|| png_size(&bytes).map(|(w, h)| (w, Some(h))));
-        let ext = mime.trim_start_matches("image/").replace("jpeg", "jpg");
-        let path = format!("{}-{}.{ext}", found.cell, found.images.len());
-        let url = format!("{base}{path}");
-        found.images.push(Image { path, mime, data: bytes });
-        Some(url)
+        let bytes = data_uri_bytes(&src)?;
+        if size == (None, None) {
+            size = png_size(&bytes).map_or((None, None), |(w, h)| (Some(w), Some(h)));
+        }
+        Some(format!("{base}{}", store_image(found, mime, bytes, "")))
     });
-    let size = match size {
-        Some((w, Some(h))) => format!(r#" width="{w}" height="{h}""#),
-        Some((w, None)) => format!(r#" width="{w}""#),
-        None => String::new(),
-    };
+    let mut size_attrs = String::new();
+    if let Some(w) = size.0 {
+        let _ = write!(size_attrs, r#" width="{w}""#);
+    }
+    if let Some(h) = size.1 {
+        let _ = write!(size_attrs, r#" height="{h}""#);
+    }
+    let size = size_attrs;
     match linked {
         Some(url) => {
             let _ = write!(out, r#"<img alt="" src="{}" loading="lazy" decoding="async"{size}>"#, escape(&url));
@@ -311,13 +323,55 @@ fn render_image(out: &mut String, found: &mut Found, ctx: &Ctx, data: &MimeBundl
 }
 
 /// Pixel size from a PNG header, so the page keeps its layout while the
-/// image loads.
-fn png_size(png: &[u8]) -> Option<(u64, u64)> {
+/// image loads. Clamped like metadata sizes.
+fn png_size(png: &[u8]) -> Option<(u32, u32)> {
     if png.get(..8)? != b"\x89PNG\r\n\x1a\n" || png.get(12..16)? != b"IHDR" {
         return None;
     }
-    let be = |at: usize| png.get(at..at + 4).map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]) as u64);
-    Some((be(16)?, be(20)?))
+    let side = |at: usize| {
+        let b = png.get(at..at + 4)?;
+        let v = u32::from_be_bytes([b[0], b[1], b[2], b[3]]);
+        (v >= 1).then(|| v.min(ipynb::MAX_SIDE as u32))
+    };
+    Some((side(16)?, side(20)?))
+}
+
+/// Keep `bytes` in `found.images`; returns its path under the image base.
+fn store_image(found: &mut Found, mime: &'static str, bytes: Vec<u8>, kind: &str) -> String {
+    let ext = match mime {
+        "image/jpeg" => "jpg",
+        "image/svg+xml" => "svg",
+        other => other.trim_start_matches("image/"),
+    };
+    let path = format!("{}-{kind}{}.{ext}", found.cell, found.images.len());
+    found.images.push(Image { path: path.clone(), mime, data: bytes });
+    path
+}
+
+fn data_uri_bytes(uri: &str) -> Option<Vec<u8>> {
+    let (head, payload) = uri.split_once(',')?;
+    if head.ends_with(";base64") {
+        base64::engine::general_purpose::STANDARD.decode(payload).ok()
+    } else {
+        None
+    }
+}
+
+/// URL for `attachment:<name>` in a Markdown cell. With an image base, each
+/// attachment is stored once and linked; otherwise it is embedded, up to
+/// `INLINE_LIMIT` bytes per cell.
+fn attachment_url(found: &mut Found, ctx: &Ctx, attachments: &HashMap<String, MimeBundle>, name: &str) -> Option<String> {
+    if let (Some(base), Some(path)) = (ctx.image_base, found.attachment_paths.get(name)) {
+        return Some(format!("{base}{path}"));
+    }
+    let (mime, uri) = image_data_uri(attachments.get(name)?)?;
+    if let Some(base) = ctx.image_base {
+        let path = store_image(found, mime, data_uri_bytes(&uri)?, "a");
+        found.attachment_paths.insert(name.to_string(), path.clone());
+        return Some(format!("{base}{path}"));
+    }
+    found.inlined = found.inlined.saturating_add(uri.len());
+    (found.inlined <= INLINE_LIMIT).then_some(uri)
 }
 
 /// The richest image in `data` as a `data:` URI. SVG becomes base64 too:
@@ -329,7 +383,9 @@ pub(crate) fn image_data_uri(data: &MimeBundle) -> Option<(&'static str, String)
     }
     ["image/png", "image/jpeg", "image/gif", "image/webp"].into_iter().find_map(|mime| {
         let b64: String = data.text(mime)?.chars().filter(|c| !c.is_ascii_whitespace()).collect();
-        Some((mime, format!("data:{mime};base64,{b64}")))
+        // Untrusted: only base64 may go into the attribute.
+        let valid = b64.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='));
+        valid.then(|| (mime, format!("data:{mime};base64,{b64}")))
     })
 }
 
@@ -372,7 +428,7 @@ fn estimate_height(cell: &Cell) -> usize {
                     Output::Error { traceback, .. } => traceback.iter().map(|t| lines(t)).sum::<usize>() * CODE_LINE,
                     Output::ExecuteResult { data, metadata, .. } | Output::DisplayData { data, metadata } => {
                         if let Some(mime) = data.mimes().find(|m| m.starts_with("image/")) {
-                            ipynb::image_size(metadata, mime).and_then(|(_, h)| h).map_or(320, |h| h as usize)
+                            ipynb::image_size(metadata, mime).1.map_or(320, |h| h as usize)
                         } else if let Some(html) = data.text("text/html") {
                             html.matches("<tr").count().max(1) * 26 + 20
                         } else {

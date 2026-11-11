@@ -4,6 +4,7 @@
 
 use std::collections::HashMap;
 
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
@@ -45,7 +46,7 @@ pub enum Cell {
         #[serde(deserialize_with = "multiline")]
         source: String,
         /// Images pasted into the cell, linked as `attachment:<name>`.
-        #[serde(default)]
+        #[serde(default, deserialize_with = "lenient")]
         attachments: HashMap<String, MimeBundle>,
     },
     Raw {
@@ -66,16 +67,18 @@ pub enum Output {
         text: String,
     },
     ExecuteResult {
+        #[serde(default, deserialize_with = "lenient")]
         data: MimeBundle,
-        #[serde(default)]
+        #[serde(default, deserialize_with = "lenient")]
         metadata: HashMap<String, Value>,
         #[serde(default)]
         execution_count: Option<u64>,
     },
     #[serde(alias = "update_display_data")]
     DisplayData {
+        #[serde(default, deserialize_with = "lenient")]
         data: MimeBundle,
-        #[serde(default)]
+        #[serde(default, deserialize_with = "lenient")]
         metadata: HashMap<String, Value>,
     },
     Error {
@@ -116,12 +119,19 @@ impl MimeBundle {
     }
 }
 
+/// Largest width or height Peek puts on an image, in CSS pixels. Sizes come
+/// from the notebook, which is untrusted.
+pub const MAX_SIDE: u64 = 16_384;
+
 /// Displayed size of an image output, from output metadata such as
 /// `{"image/png": {"width": 400, "height": 300}}` (IPython's retina figures).
-pub fn image_size(metadata: &HashMap<String, Value>, mime: &str) -> Option<(u64, Option<u64>)> {
-    let own = metadata.get(mime)?;
-    let width = own.get("width")?.as_u64()?;
-    Some((width, own.get("height").and_then(Value::as_u64)))
+/// Either side may be missing; each is clamped to `1..=MAX_SIDE`.
+pub fn image_size(metadata: &HashMap<String, Value>, mime: &str) -> (Option<u32>, Option<u32>) {
+    let side = |key: &str| {
+        let v = metadata.get(mime)?.get(key)?.as_f64()?;
+        (v >= 1.0).then(|| v.min(MAX_SIDE as f64) as u32)
+    };
+    (side("width"), side("height"))
 }
 
 fn join(v: &Value) -> Option<String> {
@@ -130,6 +140,12 @@ fn join(v: &Value) -> Option<String> {
         Value::Array(parts) => Some(parts.iter().filter_map(Value::as_str).collect()),
         _ => None,
     }
+}
+
+/// A field of the wrong type (such as `null`) becomes its default instead
+/// of failing the whole notebook.
+fn lenient<'de, D: Deserializer<'de>, T: DeserializeOwned + Default>(d: D) -> Result<T, D::Error> {
+    Ok(T::deserialize(Value::deserialize(d)?).unwrap_or_default())
 }
 
 fn multiline<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {

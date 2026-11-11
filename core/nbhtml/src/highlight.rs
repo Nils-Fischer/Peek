@@ -247,8 +247,12 @@ fn run_into(
 ) -> Option<()> {
     let mut spans = Spans { out, open: "" };
     let mut class = class_of(stack);
+    // After a `\` line continuation, a leading `%` is the modulo operator.
+    let mut continued = false;
     for line in LinesWithEndings::from(code) {
-        if ipython && stack.len() <= 1 && magic_line(&mut spans, line, ss) {
+        let continues = line.trim_end().ends_with('\\');
+        if ipython && !continued && stack.len() <= 1 && magic_line(&mut spans, line, ss) {
+            continued = continues;
             // The Python parser sees an empty line instead, so its state
             // stays right for the lines after.
             for (_, op) in parse.parse_line("\n", ss).ok()? {
@@ -257,6 +261,7 @@ fn run_into(
             class = class_of(stack);
             continue;
         }
+        continued = continues;
         let mut pos = 0;
         for (at, op) in parse.parse_line(line, ss).ok()? {
             if at > pos {

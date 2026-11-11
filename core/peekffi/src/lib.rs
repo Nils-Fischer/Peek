@@ -124,6 +124,7 @@ fn static_mime(mime: &str) -> &'static CStr {
         "image/jpeg" => c"image/jpeg",
         "image/gif" => c"image/gif",
         "image/webp" => c"image/webp",
+        "image/svg+xml" => c"image/svg+xml",
         _ => c"application/octet-stream",
     }
 }
