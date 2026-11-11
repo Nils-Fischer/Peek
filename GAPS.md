@@ -1,6 +1,7 @@
 # Remaining gaps
 
-Known gaps after the speed, image and highlighting work on `perf/fast-preview`.
+Known gaps after the speed, image and highlighting work on `perf/fast-preview`, and the plan
+for formats beyond notebooks.
 Tick an item when it is done; add the commit.
 
 Effort: **S** = hours, **M** = a day or two, **L** = more.
@@ -21,13 +22,54 @@ Effort: **S** = hours, **M** = a day or two, **L** = more.
 
 - [ ] **Quick Look thumbnails (M).** Finder shows a generic icon for `.ipynb`. A thumbnail
   extension can reuse the renderer.
-- [ ] **Markdown previews (M).** The README promises "Jupyter notebooks first, then Markdown".
-  `.md` files are not handled yet; most of the Markdown pipeline exists.
 - [ ] **nbformat 3 (S).** Old notebooks with `worksheets` fail to parse.
 - [ ] **Links to other notebooks (S).** Links such as `other.ipynb` are cancelled. The app could
   open them in a new window.
 - [ ] **Web links on iOS (S).** Clicked web links do nothing on iOS (Quick Look and the app);
   only macOS opens them.
+
+## More formats
+
+Goal: Peek previews much more than notebooks: all major code files, Markdown and related text
+formats. The renderer already has most parts (syntect with about 220 languages, the Markdown
+pipeline, KaTeX, the web view). What is missing is a way in for each format.
+
+### Foundation
+
+- [ ] **One entry point in the core (M).** `render_file(name, bytes, options)` picks the renderer
+  from the file name (and content where needed): notebook, Markdown, source code, table, plain
+  text. The FFI and `PeekRenderer` call it instead of `render_notebook`.
+- [ ] **Content types (M).** Each format needs a type in `QLSupportedContentTypes` (Quick Look) and
+  in the app's document types. Many have system types (`public.python-script`,
+  `public.swift-source`, `public.json`, `net.daringfireball.markdown`); the others need imported
+  type declarations in `project.yml`.
+- [ ] **Precedence over the system previews (S, verify).** macOS has its own plain-text previews
+  for `public.json`, `public.plain-text` and source code. Check that Peek's extension wins.
+- [ ] **Files without an extension.** `Makefile`, `Dockerfile`, `LICENSE` and dotfiles get no
+  useful type from macOS. Find out what Quick Look offers here; maybe only the app can open them.
+- [ ] **Text decoding (S).** UTF-8 with or without a byte order mark, UTF-16, and a fallback
+  (Latin-1) instead of an error. Detect binary files and say so.
+- [ ] **Size limits (S).** Highlight up to a limit (for example a few MB or 100,000 lines); show
+  the rest as plain text or cut it with a note, so a huge log or minified file stays fast.
+
+### Formats
+
+- [ ] **Source code (M).** All languages in the syntax set: Python, R, Julia, JavaScript and
+  TypeScript, Swift, Kotlin, Java, C, C++ and Objective-C, C#, Go, Rust, Ruby, PHP, shell, SQL,
+  Lua, Haskell, Scala, Dart, Zig and more. Line numbers, the same light and dark colors as
+  notebooks.
+- [ ] **Markdown (M).** `.md` and `.markdown`, with GitHub-flavoured tables and task lists, math,
+  highlighted code blocks, front matter shown as a block, relative images (app only, as for
+  notebooks). The README promised this as the second format.
+- [ ] **Config and data text (S).** JSON (with pretty-printing for one-line files), YAML, TOML,
+  INI, `.env`, XML, `.plist` (text form).
+- [ ] **Tables (M).** CSV and TSV as a table, with a row limit for large files.
+- [ ] **Notebook-like formats (M).** R Markdown (`.Rmd`), Quarto (`.qmd`), MyST Markdown, and
+  Jupytext percent scripts (`# %%` cells) rendered like notebooks.
+- [ ] **Other documents (S each).** LaTeX source (`.tex`), reStructuredText, diffs and patches
+  (with added and removed lines colored), logs (with ANSI colors).
+- [ ] **Thumbnails per format.** Ties in with the thumbnail item above: the first lines of a code
+  or Markdown file as its Finder icon.
 
 ## Rendering
 
