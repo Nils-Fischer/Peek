@@ -8,7 +8,7 @@ Quick Look previews that macOS and iOS lack: Jupyter notebooks first, then Markd
 |---|---|
 | `core/nbhtml` | Rust: `.ipynb` → one HTML document. Parsing from [nbv](https://github.com/phd1000x-ux/nbv); markdown via pulldown-cmark, code via syntect, math left for KaTeX. |
 | `core/peekffi` | C interface (`include/peek_core.h`) built as a static library for Swift. |
-| `apple/PeekKit` | Swift package: FFI wrapper, `PeekWebController` (WKWebView + `peek://` scheme), `NotebookView`, web assets (KaTeX 0.16.22, `peek.js`). |
+| `apple/PeekKit` | Swift package: FFI wrapper, `PeekWebController` (WKWebView + `peek://` scheme), `NotebookView`, web assets (KaTeX 0.16.22, `peek.js`, served at `peek://local/_peek/`). |
 | `apple/Peek` | SwiftUI app (macOS + iOS): opens notebooks; macOS shows a setup window. |
 | `apple/PeekPreview` | Quick Look preview extension (macOS + iOS, same source). |
 | `apple/project.yml` | XcodeGen spec. `Peek.xcodeproj` is generated and not committed. |
@@ -48,3 +48,10 @@ With Homebrew's `rustup`, put its proxies on `PATH`: `export PATH="/opt/homebrew
 
 Notebooks are untrusted. Each render carries a Content Security Policy with a fresh nonce, so only
 Peek's own scripts run; `<script>` in outputs or markdown does not. SVG outputs load as `<img>`.
+The web view may only show the rendered document: other navigations (links to local files,
+`<meta http-equiv="refresh">`) are cancelled; clicked web and mail links open in the default app.
+
+Images: Quick Look makes no network requests and reads only the notebook, so web images show
+their alt text and images next to the notebook show a placeholder. The app loads `https:` images,
+and images in the notebook's folder after the user allows access to it once (a security-scoped
+bookmark). Only image files are served from that folder, and never from outside it.

@@ -5,7 +5,7 @@ use nbhtml::{Options, render_notebook};
 const SAMPLE: &str = include_str!("fixtures/sample.ipynb");
 
 fn render() -> String {
-    let opts = Options { asset_base: Some("file:///assets/".into()), title: None };
+    let opts = Options { asset_base: Some("file:///assets/".into()), ..Default::default() };
     render_notebook(SAMPLE, &opts).expect("sample renders")
 }
 
@@ -68,7 +68,7 @@ fn only_our_scripts_may_run() {
 fn katex_loads_only_when_there_is_math() {
     let nb = r##"{"cells":[{"cell_type":"markdown","metadata":{},"source":"# No math"}],
         "metadata":{},"nbformat":4,"nbformat_minor":5}"##;
-    let opts = Options { asset_base: Some("file:///assets/".into()), title: None };
+    let opts = Options { asset_base: Some("file:///assets/".into()), ..Default::default() };
     let html = render_notebook(nb, &opts).unwrap();
     assert!(!html.contains("katex"));
     assert!(render().contains("katex.min.js"));
@@ -100,6 +100,24 @@ fn big_cells_highlight_like_one_pass() {
     let inside = html.split("INSIDE_STRING").next().unwrap();
     assert!(inside.rfind(r#"<span class="s">"#) > inside.rfind("</span>"), "INSIDE_STRING is in a string span");
     assert!(html.contains(r#"<span class="n">2</span>"#), "code after the string is code again");
+}
+
+/// Quick Look makes no network requests; the app may load web images.
+#[test]
+fn web_images_load_only_when_allowed() {
+    let nb = serde_json::json!({
+        "cells": [{"cell_type": "markdown", "metadata": {}, "source": "![a plot](https://example.com/p.png)"}],
+        "metadata": {}, "nbformat": 4, "nbformat_minor": 5,
+    })
+    .to_string();
+    let preview = render_notebook(&nb, &Options::default()).unwrap();
+    assert!(!preview.contains("<img"));
+    assert!(preview.contains(r#"<span class="img-blocked" title="https://example.com/p.png">a plot</span>"#));
+
+    let app = render_notebook(&nb, &Options { remote_images: true, ..Default::default() }).unwrap();
+    assert!(app.contains(r#"<img src="https://example.com/p.png" alt="a plot""#));
+    let img_src = app.split("img-src").nth(1).and_then(|s| s.split('"').next()).unwrap();
+    assert!(img_src.contains("https:"));
 }
 
 #[test]

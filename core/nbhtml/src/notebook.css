@@ -64,6 +64,12 @@ pre, code { font: 12.5px/1.45 ui-monospace, "SF Mono", Menlo, monospace; }
 .md > :last-child { margin-bottom: 0; }
 .md h1, .md h2 { border-bottom: 1px solid var(--border); padding-bottom: .25em; }
 .md img { max-width: 100%; }
+/* A web image that was not loaded (Quick Look makes no network requests). */
+.img-blocked {
+  display: inline-block; padding: 4px 10px; border: 1px dashed var(--border); border-radius: 6px;
+  color: var(--muted); font-size: 13px;
+}
+.img-blocked::before { content: "\1F5BC\FE0E  "; }
 .md code { background: var(--code-bg); padding: .1em .35em; border-radius: 4px; }
 .md pre code { background: none; padding: 0; }
 .md blockquote { margin: 0; padding: 0 1em; color: var(--muted); border-left: .25em solid var(--border); }

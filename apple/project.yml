@@ -75,6 +75,10 @@ targets:
       properties:
         com.apple.security.app-sandbox: true
         com.apple.security.files.user-selected.read-only: true
+        # Remember folders the user allowed, for images next to a notebook.
+        com.apple.security.files.bookmarks.app-scope: true
+        # Web images in notebooks (the app only; Quick Look blocks them).
+        com.apple.security.network.client: true
 
   PeekPreview:
     type: app-extension

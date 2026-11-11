@@ -22,6 +22,7 @@ pub unsafe extern "C" fn peek_render_notebook(
     len: usize,
     asset_base: *const c_char,
     title: *const c_char,
+    remote_images: bool,
 ) -> PeekRenderResult {
     let outcome = catch_unwind(AssertUnwindSafe(|| {
         let bytes = if json.is_null() {
@@ -35,6 +36,7 @@ pub unsafe extern "C" fn peek_render_notebook(
             // SAFETY: caller guarantees null or valid C strings.
             asset_base: unsafe { opt_string(asset_base) },
             title: unsafe { opt_string(title) },
+            remote_images,
         };
         nbhtml::render_notebook(text, &opts).map_err(|e| e.to_string())
     }));

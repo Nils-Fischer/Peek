@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="160" height="56" viewBox="0 0 160 56">
+  <style>
+    rect { fill: none; stroke: #8c959f; stroke-dasharray: 4 3; }
+    path, circle { fill: none; stroke: #8c959f; stroke-width: 1.5; stroke-linejoin: round; }
+  </style>
+  <!-- An image next to the notebook that this preview cannot read. -->
+  <rect x="0.5" y="0.5" width="159" height="55" rx="6"/>
+  <path d="M66 18h28v20H66z M68 36l8-8 6 6 4-4 6 6"/>
+  <circle cx="87" cy="24" r="2"/>
+</svg>

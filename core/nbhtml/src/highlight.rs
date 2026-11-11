@@ -11,7 +11,12 @@ use syntect::util::LinesWithEndings;
 
 use crate::{escape, escape_into};
 
+/// syntect's own set (75 languages). Its grammars for Python, R and others
+/// are about twice as fast as bat's newer ones, so it is asked first.
 static SYNTAXES: LazyLock<SyntaxSet> = LazyLock::new(SyntaxSet::load_defaults_newlines);
+/// bat's set via two-face (about 220 languages: Julia, TypeScript, TOML, …),
+/// loaded only for languages the first set lacks.
+static EXTRA: LazyLock<SyntaxSet> = LazyLock::new(two_face::syntax::extra_newlines);
 
 /// Scope prefix → class. "" means plain text. Like a theme: the deepest
 /// scope that matches a rule wins; on that scope, the longest prefix wins.
@@ -68,13 +73,37 @@ type State = (ParseState, ScopeStack);
 
 /// Highlighted `<pre>` block. Unknown languages fall back to plain text.
 pub fn code_block(code: &str, lang: &str) -> String {
-    let ss = &*SYNTAXES;
-    let syntax = (!lang.is_empty())
-        .then(|| ss.find_syntax_by_token(lang))
-        .flatten()
-        .unwrap_or_else(|| ss.find_syntax_plain_text());
-    let body = highlight(code, syntax, ss).unwrap_or_else(|| escape(code));
+    let token = syntax_token(lang);
+    let found = token.as_deref().and_then(|t| {
+        let pick = |ss: &'static SyntaxSet| ss.find_syntax_by_token(t).map(|s| (s, ss));
+        pick(&SYNTAXES).or_else(|| pick(&EXTRA))
+    });
+    let body = match found {
+        Some((syntax, ss)) => highlight(code, syntax, ss).unwrap_or_else(|| escape(code)),
+        None => escape(code),
+    };
     format!(r#"<pre class="hl"><code>{body}</code></pre>"#)
+}
+
+/// Syntax token for a kernel language or a fence info string, such as
+/// `python`, `ipython3`, `console` or `{r, echo=FALSE}`. `None`: plain text.
+fn syntax_token(lang: &str) -> Option<String> {
+    let lang = lang.trim();
+    // MyST: "{code-cell} ipython3".
+    let lang = lang.strip_prefix("{code-cell}").unwrap_or(lang).trim();
+    let lang = lang.trim_matches(|c| c == '{' || c == '}' || c == '.');
+    let lang = lang.split([',', ' ', '{', '}']).next()?.to_ascii_lowercase();
+    let token = match lang.as_str() {
+        "" | "text" | "plain" | "plaintext" => return None,
+        l if l.starts_with("ipython") || l == "python3" || l == "py3" || l == "pycon" => "python",
+        l if l.starts_with("c++") => "c++",
+        "shell" | "console" | "shell-session" | "terminal" | "bash-session" => "bash",
+        "octave" => "matlab",
+        "fsharp" | "f#" => "fs",
+        "dockerfile" => "Dockerfile",
+        l => l,
+    };
+    Some(token.to_string())
 }
 
 /// Each chunk after the first starts from `top_level`: the state after a

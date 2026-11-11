@@ -5,7 +5,8 @@ use crate::{escape, highlight, may_have_tex};
 /// GitHub-flavoured markdown to HTML. Math becomes `\( \)` / `\[ \]` text
 /// for KaTeX; fenced code is highlighted. Raw HTML passes through (the CSP
 /// blocks scripts in it). Sets `math` when the result may hold TeX.
-pub fn to_html(src: &str, math: &mut bool) -> String {
+/// Without `remote_images`, web images become their alt text.
+pub fn to_html(src: &str, math: &mut bool, remote_images: bool) -> String {
     // `$…$` math is found below. Raw HTML and bare `\begin{align}` pass
     // through for peek.js, so check the source for its delimiters too.
     *math |= may_have_tex(src);
@@ -18,13 +19,33 @@ pub fn to_html(src: &str, math: &mut bool) -> String {
 
     let mut events = Vec::new();
     let mut code: Option<(String, String)> = None; // (lang, text)
+    let mut blocked: Option<(String, String)> = None; // (url, alt)
 
     for ev in Parser::new_ext(src, opts) {
         match ev {
+            Event::Start(Tag::Image { dest_url, .. }) if !remote_images && is_remote(&dest_url) => {
+                blocked = Some((dest_url.to_string(), String::new()));
+            }
+            Event::Text(t) | Event::Code(t) if blocked.is_some() => {
+                if let Some((_, alt)) = blocked.as_mut() {
+                    alt.push_str(&t);
+                }
+            }
+            Event::End(TagEnd::Image) if blocked.is_some() => {
+                if let Some((url, alt)) = blocked.take() {
+                    let label = if alt.trim().is_empty() { "Image" } else { alt.trim() };
+                    events.push(Event::InlineHtml(CowStr::from(format!(
+                        r#"<span class="img-blocked" title="{}">{}</span>"#,
+                        escape(&url),
+                        escape(label)
+                    ))));
+                }
+            }
+            _ if blocked.is_some() => {}
             Event::Start(Tag::CodeBlock(kind)) => {
                 let lang = match kind {
                     CodeBlockKind::Fenced(info) => {
-                        info.split_whitespace().next().unwrap_or("").to_string()
+                        info.trim().to_string() // highlight::syntax_token parses it
                     }
                     CodeBlockKind::Indented => String::new(),
                 };
@@ -61,4 +82,9 @@ pub fn to_html(src: &str, math: &mut bool) -> String {
     let mut out = String::with_capacity(src.len() * 2);
     html::push_html(&mut out, events.into_iter());
     out
+}
+
+fn is_remote(url: &str) -> bool {
+    let lower = url.trim_start().to_ascii_lowercase();
+    lower.starts_with("http:") || lower.starts_with("https:") || lower.starts_with("//")
 }

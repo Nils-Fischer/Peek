@@ -15,10 +15,12 @@ public enum PeekRenderer {
 
     /// Notebook JSON → HTML document for `PeekWebController`.
     /// Thread-safe and CPU-bound: call it off the main actor.
-    public static func notebookHTML(_ data: Data, title: String?) throws -> String {
+    /// `remoteImages`: let https images load. Keep it off in Quick Look.
+    public static func notebookHTML(_ data: Data, title: String?, remoteImages: Bool = false) throws -> String {
         let result = data.withUnsafeBytes { raw in
             peek_render_notebook(
-                raw.bindMemory(to: UInt8.self).baseAddress, raw.count, PeekWeb.assetBase, title)
+                raw.bindMemory(to: UInt8.self).baseAddress, raw.count, PeekWeb.assetBase, title,
+                remoteImages)
         }
         defer {
             peek_free_string(result.html)

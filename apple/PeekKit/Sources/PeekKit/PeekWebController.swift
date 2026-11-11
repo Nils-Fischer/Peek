@@ -8,8 +8,10 @@ import AppKit
 
 enum PeekWeb {
     static let scheme = "peek"
-    /// Rendered documents link KaTeX and peek.js from here.
-    static let assetBase = "peek://local/assets/"
+    /// Rendered documents link KaTeX and peek.js from here. Not `assets/`:
+    /// notebooks often link their own images from a folder of that name.
+    static let assetBase = "peek://local/_peek/"
+    static let assetPrefix = "/_peek/"
     static let documentURL = URL(string: "peek://local/index.html")!
 }
 
@@ -23,7 +25,9 @@ public final class PeekWebController: NSObject {
     /// Started by `prepare()`; its request waits for the document.
     private var prepared: WKNavigation?
     private var started = false
-    private var pendingLoad: (navigation: WKNavigation?, continuation: CheckedContinuation<Void, Never>)?
+    private var pendingLoad: (id: Int, navigation: WKNavigation?, continuation: CheckedContinuation<Void, Never>)?
+    private var loadCount = 0
+    private var loadingObservation: NSKeyValueObservation?
 
     public override init() {
         let config = WKWebViewConfiguration()
@@ -35,6 +39,46 @@ public final class PeekWebController: NSObject {
         #if os(macOS)
         webView.allowsMagnification = true
         #endif
+        // Safety net: WebKit does not always report a navigation that another
+        // one replaced (for example one the policy then cancelled). Once the
+        // view stops loading, nothing pending can finish, so stop waiting.
+        loadingObservation = webView.observe(\.isLoading, options: [.new]) { [weak self] _, _ in
+            Task { @MainActor in
+                guard let self, !self.webView.isLoading else { return }
+                self.finishPendingLoad()
+            }
+        }
+    }
+
+    /// Folder that relative image links in the notebook (such as
+    /// `figs/plot.png`) resolve against. `nil`: they show a placeholder. Only
+    /// images are served from it. The caller must hold access to it (a
+    /// security-scoped URL in a sandbox).
+    public var resourceFolder: URL? {
+        get { handler.resourceFolder }
+        set { handler.resourceFolder = newValue.map(SchemeHandler.canonical) }
+    }
+
+    /// Navigations this controller started and that the policy lets through.
+    private var ownLoads = 0
+
+    @discardableResult
+    private func loadDocument() -> WKNavigation? {
+        ownLoads += 1
+        return webView.load(URLRequest(url: PeekWeb.documentURL))
+    }
+
+    /// Called when the page asks for a file next to the notebook that
+    /// `resourceFolder` cannot give.
+    public var onMissingResource: (() -> Void)? {
+        get { handler.onMissing }
+        set { handler.onMissing = newValue }
+    }
+
+    /// Load the current document again, for example after `resourceFolder` changed.
+    public func reload() {
+        guard handler.document != nil else { return }
+        loadDocument()
     }
 
     /// Start the page load before the document exists. WebKit then starts its
@@ -45,23 +89,26 @@ public final class PeekWebController: NSObject {
     public func prepare() {
         guard !started else { return }
         started = true
-        prepared = webView.load(URLRequest(url: PeekWeb.documentURL))
+        prepared = loadDocument()
     }
 
     /// Show `html` and return once it has loaded (avoids a blank flash in Quick Look).
     /// Also returns when the load fails, is replaced, or the task is cancelled.
     public func load(html: String) async {
         started = true
+        loadCount += 1
+        let id = loadCount
         await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
                 finishPendingLoad()
                 handler.document = Data(html.utf8)
-                let navigation = prepared ?? webView.load(URLRequest(url: PeekWeb.documentURL))
+                let navigation = prepared ?? loadDocument()
                 prepared = nil
-                pendingLoad = (navigation, continuation)
+                pendingLoad = (id, navigation, continuation)
             }
         } onCancel: {
-            Task { @MainActor in self.finishPendingLoad() }
+            // Runs later; by then a newer load may wait, which must keep waiting.
+            Task { @MainActor in if self.pendingLoad?.id == id { self.finishPendingLoad() } }
         }
     }
 
@@ -110,17 +157,31 @@ extension PeekWebController: WKNavigationDelegate {
         finish(navigation)
     }
 
-    /// In-page anchors stay; other links open in the default browser.
+    /// The page may only show our document. Allowed: loads this controller
+    /// started, and in-page anchor links. Clicked web and mail links open in
+    /// the default app. Everything else is cancelled: notebooks are
+    /// untrusted, and `<meta http-equiv="refresh">` could otherwise load
+    /// another page (with its own scripts) or a web address.
     public func webView(
         _ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction
     ) async -> WKNavigationActionPolicy {
-        guard navigationAction.navigationType == .linkActivated,
-              let url = navigationAction.request.url
-        else { return .allow }
-        if url.scheme == PeekWeb.scheme { return .allow }
-        #if os(macOS)
-        NSWorkspace.shared.open(url)
-        #endif
+        guard let url = navigationAction.request.url else { return .cancel }
+        let isDocument = url.scheme == PeekWeb.scheme && url.path == PeekWeb.documentURL.path
+        let isMainFrame = navigationAction.targetFrame?.isMainFrame ?? false
+        let clicked = navigationAction.navigationType == .linkActivated
+        if isDocument, isMainFrame {
+            if url.fragment == nil, ownLoads > 0 {
+                ownLoads -= 1
+                return .allow
+            }
+            if clicked, url.fragment != nil { return .allow }
+            return .cancel
+        }
+        if clicked, ["http", "https", "mailto"].contains(url.scheme?.lowercased() ?? "") {
+            #if os(macOS)
+            NSWorkspace.shared.open(url)
+            #endif
+        }
         return .cancel
     }
 }
@@ -131,6 +192,8 @@ private final class SchemeHandler: NSObject, WKURLSchemeHandler {
     var document: Data? {
         didSet { if let document { answerWaiting(with: document) } }
     }
+    var resourceFolder: URL?
+    var onMissing: (() -> Void)?
     private var waiting: [any WKURLSchemeTask] = []
     private var cache: [String: Data] = [:]
     private let webRoot = Bundle.module.url(forResource: "Web", withExtension: nil)!
@@ -145,13 +208,46 @@ private final class SchemeHandler: NSObject, WKURLSchemeHandler {
             } else {
                 waiting.append(task)
             }
-        } else if path.hasPrefix("/assets/"), let data = asset(String(path.dropFirst(8))) {
-            let ext = (path as NSString).pathExtension
-            let mime = UTType(filenameExtension: ext)?.preferredMIMEType ?? "application/octet-stream"
-            respond(task, url: url, data: data, mime: mime, encoding: nil)
+        } else if path.hasPrefix(PeekWeb.assetPrefix) {
+            if let data = asset(String(path.dropFirst(PeekWeb.assetPrefix.count))) {
+                respond(task, url: url, data: data, mime: mime(path), encoding: nil)
+            } else {
+                task.didFailWithError(URLError(.fileDoesNotExist))
+            }
+        } else if let data = besideNotebook(path) {
+            respond(task, url: url, data: data, mime: mime(path), encoding: nil)
         } else {
-            task.didFailWithError(URLError(.fileDoesNotExist))
+            onMissing?()
+            if Self.isImage(path), let placeholder = asset("missing-image.svg") {
+                respond(task, url: url, data: placeholder, mime: "image/svg+xml", encoding: nil)
+            } else {
+                task.didFailWithError(URLError(.fileDoesNotExist))
+            }
         }
+    }
+
+    /// An image under `resourceFolder`, never outside it (symlinks resolved).
+    /// Read on the main thread: notebook images are small, and the page
+    /// waits for them anyway.
+    private func besideNotebook(_ path: String) -> Data? {
+        guard let folder = resourceFolder, Self.isImage(path) else { return nil }
+        let file = Self.canonical(folder.appendingPathComponent(String(path.dropFirst())))
+        guard file.path.hasPrefix(folder.path + "/") else { return nil }
+        return try? Data(contentsOf: file, options: .mappedIfSafe)
+    }
+
+    nonisolated static func canonical(_ url: URL) -> URL {
+        url.standardizedFileURL.resolvingSymlinksInPath()
+    }
+
+    private static func isImage(_ path: String) -> Bool {
+        let ext = (path as NSString).pathExtension
+        return UTType(filenameExtension: ext)?.conforms(to: .image) ?? false
+    }
+
+    private func mime(_ path: String) -> String {
+        let ext = (path as NSString).pathExtension
+        return UTType(filenameExtension: ext)?.preferredMIMEType ?? "application/octet-stream"
     }
 
     /// A stopped task must get no more calls.

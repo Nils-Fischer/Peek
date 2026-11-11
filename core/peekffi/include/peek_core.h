@@ -1,4 +1,5 @@
 #pragma once
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -10,9 +11,11 @@ typedef struct {
 
 /// Render Jupyter notebook JSON to a self-contained HTML document.
 /// `asset_base`: URL of the web assets folder with trailing slash, or NULL.
+/// `remote_images`: let https images load (off for Quick Look).
 PeekRenderResult peek_render_notebook(const uint8_t *_Nullable json, size_t len,
                                       const char *_Nullable asset_base,
-                                      const char *_Nullable title);
+                                      const char *_Nullable title,
+                                      bool remote_images);
 
 /// Free a string returned by this library. NULL is a no-op.
 void peek_free_string(char *_Nullable s);

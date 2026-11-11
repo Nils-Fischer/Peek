@@ -25,6 +25,16 @@ pub struct Options {
     pub asset_base: Option<String>,
     /// Document title. Defaults to "Notebook".
     pub title: Option<String>,
+    /// Let `https:` images load. Off in Quick Look: a preview makes no
+    /// network requests. When off, Markdown images from the web show their
+    /// alt text instead.
+    pub remote_images: bool,
+}
+
+/// Settings every cell needs.
+struct Ctx<'a> {
+    lang: &'a str,
+    remote_images: bool,
 }
 
 #[derive(Debug)]
@@ -51,12 +61,13 @@ pub fn render_notebook(json: &str, opts: &Options) -> Result<String, Error> {
 /// Cells render in parallel; nearly all the time goes to highlighting.
 fn render(nb: &Notebook, opts: &Options) -> String {
     let lang = notebook_language(nb);
+    let ctx = Ctx { lang: &lang, remote_images: opts.remote_images };
     let cells: Vec<(String, bool)> = nb
         .cells
         .par_iter()
         .map(|cell| {
             let (mut html, mut math) = (String::new(), false);
-            render_cell(&mut html, &mut math, cell, &lang);
+            render_cell(&mut html, &mut math, cell, &ctx);
             (html, math)
         })
         .collect();
@@ -84,7 +95,7 @@ fn notebook_language(nb: &Notebook) -> String {
 }
 
 /// `math`: set when the cell may hold TeX for KaTeX.
-fn render_cell(out: &mut String, math: &mut bool, cell: &Cell, lang: &str) {
+fn render_cell(out: &mut String, math: &mut bool, cell: &Cell, ctx: &Ctx) {
     let height = estimate_height(cell);
     let open = |out: &mut String, kind: &str| {
         let _ = write!(out, r#"<div class="cell {kind}" style="contain-intrinsic-size:auto {height}px">"#);
@@ -93,7 +104,7 @@ fn render_cell(out: &mut String, math: &mut bool, cell: &Cell, lang: &str) {
         Cell::Markdown { source } => {
             open(out, "markdown");
             out.push_str(r#"<div class="prompt"></div><div class="md">"#);
-            out.push_str(&markdown::to_html(source, math));
+            out.push_str(&markdown::to_html(source, math, ctx.remote_images));
             out.push_str("</div></div>\n");
         }
         Cell::Raw { source } => {
@@ -107,7 +118,7 @@ fn render_cell(out: &mut String, math: &mut bool, cell: &Cell, lang: &str) {
             let _ = write!(
                 out,
                 r#"<div class="prompt in">[{count}]:</div><div class="input">{}</div>"#,
-                highlight::code_block(source, lang)
+                highlight::code_block(source, ctx.lang)
             );
             // Like Jupyter, join consecutive chunks of the same stream, so
             // `\r` progress updates collapse to their final state.
@@ -125,7 +136,7 @@ fn render_cell(out: &mut String, math: &mut bool, cell: &Cell, lang: &str) {
                     }
                     render_stream(out, name, &joined);
                 } else {
-                    render_output(out, math, &outputs[i]);
+                    render_output(out, math, ctx, &outputs[i]);
                     i += 1;
                 }
             }
@@ -139,7 +150,7 @@ fn prompt_count(n: Option<u64>) -> String {
     n.map_or_else(|| "\u{a0}".to_string(), |n| n.to_string())
 }
 
-fn render_output(out: &mut String, math: &mut bool, output: &Output) {
+fn render_output(out: &mut String, math: &mut bool, ctx: &Ctx, output: &Output) {
     match output {
         Output::Stream { name, text } => render_stream(out, name, text),
         Output::ExecuteResult { data, execution_count } => {
@@ -148,12 +159,12 @@ fn render_output(out: &mut String, math: &mut bool, output: &Output) {
                 r#"<div class="prompt out">[{}]:</div><div class="output result">"#,
                 prompt_count(*execution_count)
             );
-            render_bundle(out, math, data);
+            render_bundle(out, math, ctx, data);
             out.push_str("</div>");
         }
         Output::DisplayData { data } => {
             out.push_str(r#"<div class="prompt"></div><div class="output display">"#);
-            render_bundle(out, math, data);
+            render_bundle(out, math, ctx, data);
             out.push_str("</div>");
         }
         Output::Error { ename, evalue, traceback } => {
@@ -186,7 +197,7 @@ fn render_stream(out: &mut String, name: &StreamName, text: &str) {
 
 /// Pick the richest MIME type we can show, in Jupyter's priority order
 /// (minus `application/javascript`, which never runs here).
-fn render_bundle(out: &mut String, math: &mut bool, data: &MimeBundle) {
+fn render_bundle(out: &mut String, math: &mut bool, ctx: &Ctx, data: &MimeBundle) {
     if let Some(html) = &data.text_html {
         *math |= may_have_tex(html);
         // Custom-styled HTML usually assumes a white page; show it on a light
@@ -198,7 +209,7 @@ fn render_bundle(out: &mut String, math: &mut bool, data: &MimeBundle) {
         };
         let _ = write!(out, r#"<div class="{class}">{html}</div>"#);
     } else if let Some(md) = other_text(data, "text/markdown") {
-        let _ = write!(out, r#"<div class="md">{}</div>"#, markdown::to_html(&md, math));
+        let _ = write!(out, r#"<div class="md">{}</div>"#, markdown::to_html(&md, math, ctx.remote_images));
     } else if let Some(tex) = other_text(data, "text/latex") {
         *math = true;
         let _ = write!(out, r#"<div class="latex">{}</div>"#, escape(&latex_as_display(&tex)));
@@ -295,6 +306,7 @@ fn document(body: &str, opts: &Options, math: bool) -> String {
     let mut head = String::new();
     // Hosts serve assets from a custom scheme (peek://); allow it by name.
     let assets = opts.asset_base.as_deref().map(escape).unwrap_or_default();
+    let remote = if opts.remote_images { " https:" } else { "" };
     if let (Some(base), true) = (&opts.asset_base, math) {
         let base = escape(base);
         let _ = write!(
@@ -308,7 +320,7 @@ fn document(body: &str, opts: &Options, math: bool) -> String {
     format!(
         r#"<!doctype html>
 <html><head><meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-{nonce}'; style-src 'unsafe-inline' 'self' file: {assets}; font-src 'self' file: data: {assets}; img-src 'self' file: data: {assets}">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; script-src 'nonce-{nonce}'; style-src 'unsafe-inline' 'self' file: {assets}; font-src 'self' file: data: {assets}; img-src 'self' file: data: {assets}{remote}">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <title>{title}</title>

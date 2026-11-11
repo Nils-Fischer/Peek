@@ -13,7 +13,9 @@ struct PeekApp: App {
         #endif
 
         DocumentGroup(viewing: NotebookDocument.self) { file in
-            NotebookView(data: file.document.data, title: file.fileURL?.lastPathComponent)
+            NotebookView(
+                data: file.document.data, title: file.fileURL?.lastPathComponent,
+                fileURL: file.fileURL)
                 #if os(macOS)
                 .frame(minWidth: 640, minHeight: 480)
                 #endif
