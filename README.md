@@ -6,7 +6,7 @@ Quick Look previews that macOS and iOS lack: Jupyter notebooks first, then Markd
 
 | Path | What |
 |---|---|
-| `core/nbhtml` | Rust: `.ipynb` → one HTML document. Parsing from [nbv](https://github.com/phd1000x-ux/nbv); markdown via pulldown-cmark, code via syntect, math left for KaTeX. |
+| `core/nbhtml` | Rust: `.ipynb` → one HTML document. Parsing modelled on [nbv](https://github.com/phd1000x-ux/nbv); markdown via pulldown-cmark, code via syntect, math left for KaTeX. |
 | `core/peekffi` | C interface (`include/peek_core.h`) built as a static library for Swift. |
 | `apple/PeekKit` | Swift package: FFI wrapper, `PeekWebController` (WKWebView + `peek://` scheme), `NotebookView`, web assets (KaTeX 0.16.22, `peek.js`, served at `peek://local/_peek/`). |
 | `apple/Peek` | SwiftUI app (macOS + iOS): opens notebooks; macOS shows a setup window. |

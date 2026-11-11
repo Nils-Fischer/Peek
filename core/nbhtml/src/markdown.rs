@@ -1,12 +1,23 @@
 use pulldown_cmark::{CodeBlockKind, CowStr, Event, Options, Parser, Tag, TagEnd, html};
 
-use crate::{escape, highlight, may_have_tex};
+use std::collections::HashMap;
+
+use crate::ipynb::MimeBundle;
+use crate::{escape, highlight, image_data_uri, may_have_tex};
 
 /// GitHub-flavoured markdown to HTML. Math becomes `\( \)` / `\[ \]` text
 /// for KaTeX; fenced code is highlighted. Raw HTML passes through (the CSP
 /// blocks scripts in it). Sets `math` when the result may hold TeX.
 /// Without `remote_images`, web images become their alt text.
-pub fn to_html(src: &str, math: &mut bool, remote_images: bool) -> String {
+/// `attachments`: the cell's pasted images, linked as `attachment:<name>`.
+pub fn to_html(
+    src: &str, math: &mut bool, remote_images: bool, attachments: &HashMap<String, MimeBundle>,
+) -> String {
+    // `attachment:<name>` → its image as a `data:` URI.
+    let attached = |url: &str| {
+        let bundle = attachments.get(url.strip_prefix("attachment:")?)?;
+        image_data_uri(bundle).map(|(_, uri)| uri)
+    };
     // `$…$` math is found below. Raw HTML and bare `\begin{align}` pass
     // through for peek.js, so check the source for its delimiters too.
     *math |= may_have_tex(src);
@@ -23,6 +34,23 @@ pub fn to_html(src: &str, math: &mut bool, remote_images: bool) -> String {
 
     for ev in Parser::new_ext(src, opts) {
         match ev {
+            Event::Start(Tag::Image { link_type, dest_url, title, id }) if attached(&dest_url).is_some() => {
+                let dest_url = CowStr::from(attached(&dest_url).unwrap_or_default());
+                events.push(Event::Start(Tag::Image { link_type, dest_url, title, id }));
+            }
+            // Raw HTML such as `<img src="attachment:a.png" width=300>`.
+            Event::Html(html) | Event::InlineHtml(html)
+                if !attachments.is_empty() && html.contains("attachment:") =>
+            {
+                let mut html = html.to_string();
+                for name in attachments.keys() {
+                    let link = format!("attachment:{name}");
+                    if let Some(uri) = html.contains(&link).then(|| attached(&link)).flatten() {
+                        html = html.replace(&link, &uri);
+                    }
+                }
+                events.push(Event::Html(CowStr::from(html)));
+            }
             Event::Start(Tag::Image { dest_url, .. }) if !remote_images && is_remote(&dest_url) => {
                 blocked = Some((dest_url.to_string(), String::new()));
             }

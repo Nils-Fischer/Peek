@@ -167,6 +167,29 @@ fn outputs_that_need_javascript_fall_back() {
     assert!(html.contains(r#"src="data:image/gif;base64,R0lGODlh""#));
 }
 
+/// Parts of the format the first parser dropped: output sizes (IPython's
+/// retina figures), images pasted into Markdown cells, odd stream names.
+#[test]
+fn image_sizes_attachments_and_odd_streams() {
+    let nb = serde_json::json!({
+        "cells": [
+            {"cell_type": "markdown", "metadata": {}, "source": "![pasted](attachment:shot.png)\n\n<img src=\"attachment:shot.png\" width=\"50\">",
+             "attachments": {"shot.png": {"image/png": "iVBORw0KGgo="}}},
+            {"cell_type": "code", "metadata": {}, "execution_count": 1, "source": "", "outputs": [
+                {"output_type": "display_data", "data": {"image/png": "iVBORw0KGgo="},
+                 "metadata": {"image/png": {"width": 400, "height": 300}}},
+                {"output_type": "stream", "name": "stdlog", "text": "odd stream"},
+            ]},
+        ],
+        "metadata": {}, "nbformat": 4, "nbformat_minor": 5,
+    });
+    let html = render_notebook(&nb.to_string(), &Options::default()).unwrap();
+    assert!(html.contains(r#"<img alt="" src="data:image/png;base64,iVBORw0KGgo=" width="400" height="300">"#));
+    assert!(html.contains(r#"<img src="data:image/png;base64,iVBORw0KGgo=" alt="pasted""#), "Markdown attachment");
+    assert!(html.contains(r#"<img src="data:image/png;base64,iVBORw0KGgo=" width="50">"#), "attachment in raw HTML");
+    assert!(html.contains("odd stream"));
+}
+
 #[test]
 fn invalid_json_is_an_error() {
     assert!(render_notebook("{ not json", &Options::default()).is_err());

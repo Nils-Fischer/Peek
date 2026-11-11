@@ -1,6 +1,7 @@
 //! Render Jupyter notebooks (`.ipynb`) to one self-contained HTML document.
 //!
-//! Parsing uses the notebook model from the `nbv` crate. Rendering is our own:
+//! Parsing (`ipynb`) follows the model of the `nbv` crate, with output
+//! metadata and Markdown attachments added. Rendering:
 //! markdown via pulldown-cmark, code via syntect (CSS classes), math is left
 //! in `\( \)` / `\[ \]` form for KaTeX auto-render in the host web view.
 //!
@@ -10,11 +11,14 @@
 
 mod ansi;
 mod highlight;
+mod ipynb;
 mod markdown;
 
 use base64::Engine;
 use rayon::prelude::*;
-use nbv::ipynb::{Cell, MimeBundle, Notebook, Output, StreamName};
+use ipynb::{Cell, MimeBundle, Notebook, Output, StreamName};
+use serde_json::Value;
+use std::collections::HashMap;
 use std::fmt::Write;
 
 /// Options for [`render_notebook`].
@@ -54,7 +58,7 @@ impl std::error::Error for Error {}
 
 /// Parse notebook JSON and render it to a full HTML document.
 pub fn render_notebook(json: &str, opts: &Options) -> Result<String, Error> {
-    let nb = nbv::ipynb::parse::from_str(json).map_err(Error::Parse)?;
+    let nb: Notebook = serde_json::from_str(json).map_err(Error::Parse)?;
     Ok(render(&nb, opts))
 }
 
@@ -101,10 +105,10 @@ fn render_cell(out: &mut String, math: &mut bool, cell: &Cell, ctx: &Ctx) {
         let _ = write!(out, r#"<div class="cell {kind}" style="contain-intrinsic-size:auto {height}px">"#);
     };
     match cell {
-        Cell::Markdown { source } => {
+        Cell::Markdown { source, attachments } => {
             open(out, "markdown");
             out.push_str(r#"<div class="prompt"></div><div class="md">"#);
-            out.push_str(&markdown::to_html(source, math, ctx.remote_images));
+            out.push_str(&markdown::to_html(source, math, ctx.remote_images, attachments));
             out.push_str("</div></div>\n");
         }
         Cell::Raw { source } => {
@@ -128,7 +132,7 @@ fn render_cell(out: &mut String, math: &mut bool, cell: &Cell, ctx: &Ctx) {
                     let mut joined = text.clone();
                     i += 1;
                     while let Some(Output::Stream { name: next, text }) = outputs.get(i) {
-                        if std::mem::discriminant(next) != std::mem::discriminant(name) {
+                        if next != name {
                             break;
                         }
                         joined.push_str(text);
@@ -153,18 +157,18 @@ fn prompt_count(n: Option<u64>) -> String {
 fn render_output(out: &mut String, math: &mut bool, ctx: &Ctx, output: &Output) {
     match output {
         Output::Stream { name, text } => render_stream(out, name, text),
-        Output::ExecuteResult { data, execution_count } => {
+        Output::ExecuteResult { data, metadata, execution_count } => {
             let _ = write!(
                 out,
                 r#"<div class="prompt out">[{}]:</div><div class="output result">"#,
                 prompt_count(*execution_count)
             );
-            render_bundle(out, math, ctx, data);
+            render_bundle(out, math, ctx, data, metadata);
             out.push_str("</div>");
         }
-        Output::DisplayData { data } => {
+        Output::DisplayData { data, metadata } => {
             out.push_str(r#"<div class="prompt"></div><div class="output display">"#);
-            render_bundle(out, math, ctx, data);
+            render_bundle(out, math, ctx, data, metadata);
             out.push_str("</div>");
         }
         Output::Error { ename, evalue, traceback } => {
@@ -185,7 +189,7 @@ fn render_output(out: &mut String, math: &mut bool, ctx: &Ctx, output: &Output) 
 
 fn render_stream(out: &mut String, name: &StreamName, text: &str) {
     let class = match name {
-        StreamName::Stdout => "stdout",
+        StreamName::Stdout | StreamName::Other => "stdout",
         StreamName::Stderr => "stderr",
     };
     let _ = write!(
@@ -195,8 +199,6 @@ fn render_stream(out: &mut String, name: &StreamName, text: &str) {
     );
 }
 
-/// Pick the richest MIME type we can show, in Jupyter's priority order
-/// (minus `application/javascript`, which never runs here).
 /// MIME types whose output needs JavaScript to show (widgets, interactive
 /// charts). Scripts do not run here.
 const NEEDS_JS: &[&str] = &[
@@ -209,11 +211,13 @@ const NEEDS_JS: &[&str] = &[
     "application/javascript",
 ];
 
-fn render_bundle(out: &mut String, math: &mut bool, ctx: &Ctx, data: &MimeBundle) {
-    if data.other.keys().any(|k| NEEDS_JS.iter().any(|p| k.starts_with(p))) {
-        render_needs_js(out, data);
-    } else if let Some(html) = &data.text_html {
-        *math |= may_have_tex(html);
+/// Pick the richest MIME type we can show, in Jupyter's priority order
+/// (minus `application/javascript`, which never runs here).
+fn render_bundle(out: &mut String, math: &mut bool, ctx: &Ctx, data: &MimeBundle, meta: &HashMap<String, Value>) {
+    if data.mimes().any(|k| NEEDS_JS.iter().any(|p| k.starts_with(p))) {
+        render_needs_js(out, data, meta);
+    } else if let Some(html) = data.text("text/html") {
+        *math |= may_have_tex(&html);
         // Custom-styled HTML usually assumes a white page; show it on a light
         // card. pandas tables follow the page theme.
         let class = if html.contains("<style") && !html.contains(r#"class="dataframe""#) {
@@ -222,60 +226,64 @@ fn render_bundle(out: &mut String, math: &mut bool, ctx: &Ctx, data: &MimeBundle
             "html"
         };
         let _ = write!(out, r#"<div class="{class}">{html}</div>"#);
-    } else if let Some(md) = other_text(data, "text/markdown") {
-        let _ = write!(out, r#"<div class="md">{}</div>"#, markdown::to_html(&md, math, ctx.remote_images));
-    } else if let Some(tex) = other_text(data, "text/latex") {
+    } else if let Some(md) = data.text("text/markdown") {
+        let html = markdown::to_html(&md, math, ctx.remote_images, &HashMap::new());
+        let _ = write!(out, r#"<div class="md">{html}</div>"#);
+    } else if let Some(tex) = data.text("text/latex") {
         *math = true;
         let _ = write!(out, r#"<div class="latex">{}</div>"#, escape(&latex_as_display(&tex)));
-    } else if render_image(out, data) {
-    } else if let Some(text) = &data.text_plain {
-        let _ = write!(out, "<pre>{}</pre>", ansi::to_html(text));
+    } else if render_image(out, data, meta) {
+    } else if let Some(text) = data.text("text/plain") {
+        let _ = write!(out, "<pre>{}</pre>", ansi::to_html(&text));
     }
 }
 
-/// The richest image in `data`, if any.
-fn render_image(out: &mut String, data: &MimeBundle) -> bool {
-    if let Some(svg) = other_text(data, "image/svg+xml") {
-        // As <img>, so scripts inside the SVG cannot run.
-        let b64 = base64::engine::general_purpose::STANDARD.encode(svg.as_bytes());
-        let _ = write!(out, r#"<img alt="" src="data:image/svg+xml;base64,{b64}">"#);
-    } else if let Some(png) = &data.image_png {
-        image(out, "image/png", png);
-    } else if let Some((mime, b64)) = ["image/jpeg", "image/gif", "image/webp"]
-        .iter()
-        .find_map(|m| other_text(data, m).map(|b64| (m, b64)))
-    {
-        image(out, mime, &b64);
-    } else {
-        return false;
-    }
+/// The richest image in `data`, if any, at the size in `meta` (IPython's
+/// retina figures store pixels at twice their displayed size).
+fn render_image(out: &mut String, data: &MimeBundle, meta: &HashMap<String, Value>) -> bool {
+    let Some((mime, src)) = image_data_uri(data) else { return false };
+    let size = match ipynb::image_size(meta, mime) {
+        Some((w, Some(h))) => format!(r#" width="{w}" height="{h}""#),
+        Some((w, None)) => format!(r#" width="{w}""#),
+        None => String::new(),
+    };
+    let _ = write!(out, r#"<img alt="" src="{}"{size}>"#, escape(&src));
     true
+}
+
+/// The richest image in `data` as a `data:` URI. SVG becomes base64 too:
+/// it is shown with `<img>`, so scripts inside it cannot run.
+pub(crate) fn image_data_uri(data: &MimeBundle) -> Option<(&'static str, String)> {
+    if let Some(svg) = data.text("image/svg+xml") {
+        let b64 = base64::engine::general_purpose::STANDARD.encode(svg.as_bytes());
+        return Some(("image/svg+xml", format!("data:image/svg+xml;base64,{b64}")));
+    }
+    ["image/png", "image/jpeg", "image/gif", "image/webp"].into_iter().find_map(|mime| {
+        let b64: String = data.text(mime)?.chars().filter(|c| !c.is_ascii_whitespace()).collect();
+        Some((mime, format!("data:{mime};base64,{b64}")))
+    })
 }
 
 /// A widget or interactive chart. Show a static image if the notebook saved
 /// one, else readable text (such as a tqdm progress line), else a note.
-fn render_needs_js(out: &mut String, data: &MimeBundle) {
-    if render_image(out, data) {
+fn render_needs_js(out: &mut String, data: &MimeBundle, meta: &HashMap<String, Value>) {
+    if render_image(out, data, meta) {
         return;
     }
     // A repr such as `HBox(children=(…))` or `alt.Chart(…)` is not useful.
-    let text = data.text_plain.as_deref().filter(|t| {
+    let text = data.text("text/plain").filter(|t| {
         let head = t.trim_start();
         let name_end = head.find(|c: char| !(c.is_alphanumeric() || c == '_' || c == '.'));
         !matches!(name_end.map(|i| &head[i..i + 1]), Some("(")) && !head.starts_with('<')
     });
     match text {
         Some(text) => {
-            let _ = write!(out, "<pre>{}</pre>", ansi::to_html(text));
+            let _ = write!(out, "<pre>{}</pre>", ansi::to_html(&text));
         }
         None => out.push_str(r#"<div class="needs-js">Interactive output: open the notebook in Jupyter to see it.</div>"#),
     }
 }
 
-fn image(out: &mut String, mime: &str, b64: &str) {
-    let clean: String = b64.chars().filter(|c| !c.is_ascii_whitespace()).collect();
-    let _ = write!(out, r#"<img alt="" src="data:{mime};base64,{}">"#, escape(&clean));
-}
 
 /// Rough height in px of a cell. With `content-visibility: auto`, WebKit
 /// skips layout of off-screen cells and uses this size instead, so the
@@ -285,7 +293,7 @@ fn estimate_height(cell: &Cell) -> usize {
     const TEXT_LINE: usize = 22; // 14px × 1.55
     let lines = |s: &str| s.lines().count().max(1);
     match cell {
-        Cell::Markdown { source } => lines(source) * TEXT_LINE,
+        Cell::Markdown { source, .. } => lines(source) * TEXT_LINE,
         Cell::Raw { source } => lines(source) * CODE_LINE + 20,
         Cell::Code { source, outputs, .. } => {
             let outputs: usize = outputs
@@ -293,13 +301,13 @@ fn estimate_height(cell: &Cell) -> usize {
                 .map(|o| match o {
                     Output::Stream { text, .. } => lines(text) * CODE_LINE,
                     Output::Error { traceback, .. } => traceback.iter().map(|t| lines(t)).sum::<usize>() * CODE_LINE,
-                    Output::ExecuteResult { data, .. } | Output::DisplayData { data } => {
-                        if data.image_png.is_some() || data.other.keys().any(|k| k.starts_with("image/")) {
-                            320
-                        } else if let Some(html) = &data.text_html {
+                    Output::ExecuteResult { data, metadata, .. } | Output::DisplayData { data, metadata } => {
+                        if let Some(mime) = data.mimes().find(|m| m.starts_with("image/")) {
+                            ipynb::image_size(metadata, mime).and_then(|(_, h)| h).map_or(320, |h| h as usize)
+                        } else if let Some(html) = data.text("text/html") {
                             html.matches("<tr").count().max(1) * 26 + 20
                         } else {
-                            data.text_plain.as_deref().map_or(0, lines) * CODE_LINE
+                            data.text("text/plain").as_deref().map_or(0, lines) * CODE_LINE
                         }
                     }
                     Output::Unknown => 0,
@@ -308,16 +316,6 @@ fn estimate_height(cell: &Cell) -> usize {
             lines(source) * CODE_LINE + 20 + outputs
         }
         Cell::Unknown => 0,
-    }
-}
-
-fn other_text(data: &MimeBundle, mime: &str) -> Option<String> {
-    match data.other.get(mime)? {
-        serde_json::Value::String(s) => Some(s.clone()),
-        serde_json::Value::Array(parts) => {
-            Some(parts.iter().filter_map(|p| p.as_str()).collect())
-        }
-        _ => None,
     }
 }
 
