@@ -120,6 +120,29 @@ fn web_images_load_only_when_allowed() {
     assert!(img_src.contains("https:"));
 }
 
+/// Jupyter's Python cells are IPython: magics and shell lines are not Python.
+#[test]
+fn ipython_magics_are_highlighted() {
+    let cells = [
+        "%matplotlib inline\n!pip install numpy\nfiles = !ls\ns = \"\"\"\n%not_magic\n\"\"\"\n",
+        "%%bash\necho hi\n",
+        "%%writefile q.sql\nSELECT 1;\n",
+    ];
+    let nb = serde_json::json!({
+        "cells": cells.iter().map(|c| serde_json::json!(
+            {"cell_type": "code", "metadata": {}, "outputs": [], "execution_count": 1, "source": c})).collect::<Vec<_>>(),
+        "metadata": {"language_info": {"name": "python"}}, "nbformat": 4, "nbformat_minor": 5,
+    });
+    let html = render_notebook(&nb.to_string(), &Options::default()).unwrap();
+    assert!(html.contains(r#"<span class="k">%matplotlib</span> inline"#));
+    assert!(html.contains(r#"<span class="k">!</span><span class="f">pip</span>"#), "shell line as bash");
+    assert!(html.contains(r#"files = <span class="k">!</span>"#));
+    assert!(html.contains("\n%not_magic\n"), "a % inside a string stays string text");
+    assert!(html.contains(r#"<span class="k">%%bash</span>"#));
+    assert!(html.contains(r#"<span class="f">echo</span> hi"#), "cell magic body as bash");
+    assert!(html.contains(r#"<span class="k">SELECT</span>"#), "writefile body by extension");
+}
+
 #[test]
 fn invalid_json_is_an_error() {
     assert!(render_notebook("{ not json", &Options::default()).is_err());

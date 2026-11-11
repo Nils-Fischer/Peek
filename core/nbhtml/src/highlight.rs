@@ -79,10 +79,65 @@ pub fn code_block(code: &str, lang: &str) -> String {
         pick(&SYNTAXES).or_else(|| pick(&EXTRA))
     });
     let body = match found {
-        Some((syntax, ss)) => highlight(code, syntax, ss).unwrap_or_else(|| escape(code)),
-        None => escape(code),
+        // IPython: Jupyter's Python cells are IPython, with magics.
+        Some((syntax, ss)) if syntax.name == "Python" => ipython(code, syntax, ss),
+        Some((syntax, ss)) => highlight(code, syntax, ss, false),
+        None => None,
     };
+    let body = body.unwrap_or_else(|| escape(code));
     format!(r#"<pre class="hl"><code>{body}</code></pre>"#)
+}
+
+/// Python with IPython magics. A cell magic on the first line (`%%bash`,
+/// `%%html`, `%%writefile x.sql`, …) sets the language of the rest of the
+/// cell. Line magics and `!` shell lines are handled in `run_into`.
+fn ipython(code: &str, python: &SyntaxReference, ss: &SyntaxSet) -> Option<String> {
+    let Some(rest) = code.strip_prefix("%%") else {
+        return highlight(code, python, ss, true);
+    };
+    let (header, body) = rest.split_once('\n').unwrap_or((rest, ""));
+    let (name, args) = header.split_once(char::is_whitespace).unwrap_or((header, ""));
+    let first_arg = args.split_whitespace().next().unwrap_or("");
+    let token = match name {
+        "bash" | "sh" | "system" => "bash",
+        "script" => first_arg,
+        "html" | "HTML" => "html",
+        "javascript" | "js" => "js",
+        "sql" => "sql",
+        "latex" => "latex",
+        "markdown" => "markdown",
+        "svg" => "xml",
+        "R" => "r",
+        "ruby" => "ruby",
+        "perl" => "perl",
+        // The file's extension names the language.
+        "writefile" | "file" => first_arg.rsplit('.').next().unwrap_or(""),
+        // %%time, %%timeit, %%capture, … run Python.
+        _ => "python",
+    };
+    let mut out = String::with_capacity(code.len() * 2);
+    out.push_str(r#"<span class="k">%%"#);
+    escape_into(&mut out, name);
+    out.push_str("</span>");
+    escape_into(&mut out, &header[name.len()..]);
+    if body.is_empty() && !code.ends_with('\n') {
+        return Some(out);
+    }
+    out.push('\n');
+    let found = (token != "python")
+        .then(|| syntax_token(token))
+        .flatten()
+        .and_then(|t| {
+            let pick = |ss: &'static SyntaxSet| ss.find_syntax_by_token(&t).map(|s| (s, ss));
+            pick(&SYNTAXES).or_else(|| pick(&EXTRA))
+        });
+    let body_html = match found {
+        Some((syntax, ss)) => highlight(body, syntax, ss, false),
+        None if token == "python" => highlight(body, python, ss, true),
+        None => Some(escape(body)),
+    };
+    out.push_str(&body_html?);
+    Some(out)
 }
 
 /// Syntax token for a kernel language or a fence info string, such as
@@ -113,15 +168,16 @@ fn syntax_token(lang: &str) -> Option<String> {
 ///
 /// `ParseState` cannot move between threads, so each thread makes its own
 /// start state and reports only whether its chunk ended at top level.
-fn highlight(code: &str, syntax: &SyntaxReference, ss: &SyntaxSet) -> Option<String> {
+fn highlight(code: &str, syntax: &SyntaxReference, ss: &SyntaxSet, ipython: bool) -> Option<String> {
     let new = || (ParseState::new(syntax), ScopeStack::new());
     let top_level = || {
         let mut state = new();
-        run_into(&mut String::new(), "\n", &mut state, ss).map(|_| state)
+        run_into(&mut String::new(), "\n", &mut state, ss, false).map(|_| state)
     };
+    let run = |code: &str, state: State| run(code, state, ss, ipython);
     let chunks = split(code);
     if chunks.len() == 1 {
-        return run(code, new(), ss).map(|(html, _)| html);
+        return run(code, new()).map(|(html, _)| html);
     }
 
     let parallel: Vec<Option<(String, bool)>> = chunks
@@ -129,7 +185,7 @@ fn highlight(code: &str, syntax: &SyntaxReference, ss: &SyntaxSet) -> Option<Str
         .enumerate()
         .map(|(i, chunk)| {
             let start = if i == 0 { new() } else { top_level()? };
-            let (html, end) = run(chunk, start, ss)?;
+            let (html, end) = run(chunk, start)?;
             Some((html, end == top_level()?))
         })
         .collect();
@@ -142,7 +198,7 @@ fn highlight(code: &str, syntax: &SyntaxReference, ss: &SyntaxSet) -> Option<Str
     for (i, (chunk, done)) in chunks.iter().zip(parallel).enumerate() {
         let (html, ends_top) = done?;
         if let Some(start) = carry.take() {
-            let (html, end) = run(chunk, start, ss)?;
+            let (html, end) = run(chunk, start)?;
             out.push_str(&html);
             carry = (end != top).then_some(end);
         } else {
@@ -150,7 +206,7 @@ fn highlight(code: &str, syntax: &SyntaxReference, ss: &SyntaxSet) -> Option<Str
             // The real end state matters only to a following chunk.
             if !ends_top && i < last {
                 let start = if i == 0 { new() } else { top.clone() };
-                carry = Some(run(chunk, start, ss)?.1);
+                carry = Some(run(chunk, start)?.1);
             }
         }
     }
@@ -178,16 +234,29 @@ fn split(code: &str) -> Vec<&str> {
     chunks
 }
 
-fn run(code: &str, mut state: State, ss: &SyntaxSet) -> Option<(String, State)> {
+fn run(code: &str, mut state: State, ss: &SyntaxSet, ipython: bool) -> Option<(String, State)> {
     let mut out = String::with_capacity(code.len() * 2);
-    run_into(&mut out, code, &mut state, ss)?;
+    run_into(&mut out, code, &mut state, ss, ipython)?;
     Some((out, state))
 }
 
-fn run_into(out: &mut String, code: &str, (parse, stack): &mut State, ss: &SyntaxSet) -> Option<()> {
+/// `ipython`: treat `%magic` and `!shell` lines as IPython does, but only at
+/// top level, so a `%` inside a multi-line string stays part of the string.
+fn run_into(
+    out: &mut String, code: &str, (parse, stack): &mut State, ss: &SyntaxSet, ipython: bool,
+) -> Option<()> {
     let mut spans = Spans { out, open: "" };
     let mut class = class_of(stack);
     for line in LinesWithEndings::from(code) {
+        if ipython && stack.len() <= 1 && magic_line(&mut spans, line, ss) {
+            // The Python parser sees an empty line instead, so its state
+            // stays right for the lines after.
+            for (_, op) in parse.parse_line("\n", ss).ok()? {
+                stack.apply(&op).ok()?;
+            }
+            class = class_of(stack);
+            continue;
+        }
         let mut pos = 0;
         for (at, op) in parse.parse_line(line, ss).ok()? {
             if at > pos {
@@ -201,6 +270,49 @@ fn run_into(out: &mut String, code: &str, (parse, stack): &mut State, ss: &Synta
     }
     spans.close();
     Some(())
+}
+
+/// Writes an IPython line magic (`%matplotlib inline`, `x = %timeit f()`) or
+/// shell line (`!pip install x`, `files = !ls`). False if `line` is neither.
+fn magic_line(spans: &mut Spans, line: &str, ss: &SyntaxSet) -> bool {
+    let body = line.trim_start();
+    let indent = &line[..line.len() - body.len()];
+    // Optional assignment: `name =` or `a, b =`, but not `==`.
+    let (target, command) = match body.split_once('=') {
+        Some((lhs, rhs))
+            if !lhs.trim().is_empty()
+                && lhs.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | ',' | ' '))
+                && !rhs.starts_with('=')
+                && rhs.trim_start().starts_with(['!', '%']) =>
+        {
+            let rhs_start = rhs.len() - rhs.trim_start().len();
+            (&body[..lhs.len() + 1 + rhs_start], rhs.trim_start())
+        }
+        _ => ("", body),
+    };
+    if !command.starts_with(['!', '%']) {
+        return false;
+    }
+    spans.push(indent, "");
+    spans.push(target, "");
+    let one_line = |code: &str, token: &str| {
+        let syntax = ss.find_syntax_by_token(token)?;
+        run(code, (ParseState::new(syntax), ScopeStack::new()), ss, false).map(|(html, _)| html)
+    };
+    let (sigil_end, args_lang) = if let Some(rest) = command.strip_prefix('!') {
+        (command.len() - rest.trim_start_matches('!').len(), Some("bash"))
+    } else {
+        let name_end = command[1..].find(|c: char| c.is_whitespace()).map_or(command.len(), |i| i + 1);
+        let lang = matches!(&command[1..name_end], "time" | "timeit" | "prun").then_some("python");
+        (name_end, lang)
+    };
+    spans.push(&command[..sigil_end], "k");
+    let args = &command[sigil_end..];
+    match args_lang.and_then(|lang| one_line(args, lang)) {
+        Some(html) => spans.raw(&html),
+        None => spans.push(args, ""),
+    }
+    true
 }
 
 /// Writes text runs; neighbours with the same class share one span.
@@ -224,6 +336,12 @@ impl Spans<'_> {
             self.open = class;
         }
         escape_into(self.out, text);
+    }
+
+    /// Already highlighted HTML.
+    fn raw(&mut self, html: &str) {
+        self.close();
+        self.out.push_str(html);
     }
 
     fn close(&mut self) {
