@@ -58,6 +58,11 @@ pre, code { font: 12.5px/1.45 ui-monospace, "SF Mono", Menlo, monospace; }
 .output.stderr pre, .output.error pre { background: var(--stderr-bg); padding: 6px 10px; border-radius: 4px; }
 .output img { max-width: 100%; height: auto; display: block; background: #fff; }
 .output .latex { padding: 4px 0; }
+/* A widget or interactive chart: it needs JavaScript, which does not run here. */
+.output .needs-js {
+  margin: 4px 0; padding: 6px 10px; border: 1px dashed var(--border); border-radius: 6px;
+  color: var(--muted); font-size: 13px;
+}
 
 .md { min-width: 0; overflow-wrap: break-word; }
 .md > :first-child { margin-top: 0; }

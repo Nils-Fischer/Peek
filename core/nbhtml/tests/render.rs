@@ -143,6 +143,30 @@ fn ipython_magics_are_highlighted() {
     assert!(html.contains(r#"<span class="k">SELECT</span>"#), "writefile body by extension");
 }
 
+/// Scripts do not run, so widgets and interactive charts get a static
+/// stand-in instead of an empty box.
+#[test]
+fn outputs_that_need_javascript_fall_back() {
+    let output = |data: serde_json::Value| serde_json::json!(
+        {"output_type": "display_data", "metadata": {}, "data": data});
+    let nb = serde_json::json!({
+        "cells": [{"cell_type": "code", "metadata": {}, "execution_count": 1, "source": "", "outputs": [
+            output(serde_json::json!({"application/vnd.plotly.v1+json": {}, "text/html": "<div id=p></div><script>Plotly.newPlot()</script>", "image/png": "iVBORw0KGgo="})),
+            output(serde_json::json!({"application/vnd.vegalite.v5+json": {}, "text/plain": "alt.Chart(...)"})),
+            output(serde_json::json!({"application/vnd.jupyter.widget-view+json": {}, "text/plain": "100%|##########| 10/10"})),
+            output(serde_json::json!({"image/gif": "R0lGODlh"})),
+        ]}],
+        "metadata": {}, "nbformat": 4, "nbformat_minor": 5,
+    });
+    let html = render_notebook(&nb.to_string(), &Options::default()).unwrap();
+    assert!(html.contains(r#"src="data:image/png;base64,iVBORw0KGgo=""#), "saved image of a plot");
+    assert!(!html.contains("Plotly.newPlot"));
+    assert!(html.contains(r#"class="needs-js""#), "note for a chart without an image");
+    assert!(!html.contains("alt.Chart"));
+    assert!(html.contains("<pre>100%|##########| 10/10</pre>"), "readable widget text");
+    assert!(html.contains(r#"src="data:image/gif;base64,R0lGODlh""#));
+}
+
 #[test]
 fn invalid_json_is_an_error() {
     assert!(render_notebook("{ not json", &Options::default()).is_err());

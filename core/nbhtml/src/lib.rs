@@ -197,8 +197,22 @@ fn render_stream(out: &mut String, name: &StreamName, text: &str) {
 
 /// Pick the richest MIME type we can show, in Jupyter's priority order
 /// (minus `application/javascript`, which never runs here).
+/// MIME types whose output needs JavaScript to show (widgets, interactive
+/// charts). Scripts do not run here.
+const NEEDS_JS: &[&str] = &[
+    "application/vnd.jupyter.widget-view",
+    "application/vnd.plotly",
+    "application/vnd.vegalite",
+    "application/vnd.vega.",
+    "application/vnd.bokehjs",
+    "application/vnd.holoviews",
+    "application/javascript",
+];
+
 fn render_bundle(out: &mut String, math: &mut bool, ctx: &Ctx, data: &MimeBundle) {
-    if let Some(html) = &data.text_html {
+    if data.other.keys().any(|k| NEEDS_JS.iter().any(|p| k.starts_with(p))) {
+        render_needs_js(out, data);
+    } else if let Some(html) = &data.text_html {
         *math |= may_have_tex(html);
         // Custom-styled HTML usually assumes a white page; show it on a light
         // card. pandas tables follow the page theme.
@@ -213,16 +227,48 @@ fn render_bundle(out: &mut String, math: &mut bool, ctx: &Ctx, data: &MimeBundle
     } else if let Some(tex) = other_text(data, "text/latex") {
         *math = true;
         let _ = write!(out, r#"<div class="latex">{}</div>"#, escape(&latex_as_display(&tex)));
-    } else if let Some(svg) = other_text(data, "image/svg+xml") {
+    } else if render_image(out, data) {
+    } else if let Some(text) = &data.text_plain {
+        let _ = write!(out, "<pre>{}</pre>", ansi::to_html(text));
+    }
+}
+
+/// The richest image in `data`, if any.
+fn render_image(out: &mut String, data: &MimeBundle) -> bool {
+    if let Some(svg) = other_text(data, "image/svg+xml") {
         // As <img>, so scripts inside the SVG cannot run.
         let b64 = base64::engine::general_purpose::STANDARD.encode(svg.as_bytes());
         let _ = write!(out, r#"<img alt="" src="data:image/svg+xml;base64,{b64}">"#);
     } else if let Some(png) = &data.image_png {
         image(out, "image/png", png);
-    } else if let Some(jpeg) = other_text(data, "image/jpeg") {
-        image(out, "image/jpeg", &jpeg);
-    } else if let Some(text) = &data.text_plain {
-        let _ = write!(out, "<pre>{}</pre>", ansi::to_html(text));
+    } else if let Some((mime, b64)) = ["image/jpeg", "image/gif", "image/webp"]
+        .iter()
+        .find_map(|m| other_text(data, m).map(|b64| (m, b64)))
+    {
+        image(out, mime, &b64);
+    } else {
+        return false;
+    }
+    true
+}
+
+/// A widget or interactive chart. Show a static image if the notebook saved
+/// one, else readable text (such as a tqdm progress line), else a note.
+fn render_needs_js(out: &mut String, data: &MimeBundle) {
+    if render_image(out, data) {
+        return;
+    }
+    // A repr such as `HBox(children=(…))` or `alt.Chart(…)` is not useful.
+    let text = data.text_plain.as_deref().filter(|t| {
+        let head = t.trim_start();
+        let name_end = head.find(|c: char| !(c.is_alphanumeric() || c == '_' || c == '.'));
+        !matches!(name_end.map(|i| &head[i..i + 1]), Some("(")) && !head.starts_with('<')
+    });
+    match text {
+        Some(text) => {
+            let _ = write!(out, "<pre>{}</pre>", ansi::to_html(text));
+        }
+        None => out.push_str(r#"<div class="needs-js">Interactive output: open the notebook in Jupyter to see it.</div>"#),
     }
 }
 
