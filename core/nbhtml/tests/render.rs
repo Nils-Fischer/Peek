@@ -74,7 +74,13 @@ fn katex_loads_only_when_there_is_math() {
     assert!(render().contains("katex.min.js"));
 
     // Math that only peek.js finds: inside raw HTML, and behind an entity.
-    for source in [r"<div>$$x^2$$</div>", r"<p>&#92;(x^2&#92;)</p>"] {
+    for source in [
+        r"<div>$$x^2$$</div>",
+        r"<p>&#92;(x^2&#92;)</p>",
+        r"<p>&#X5C;(x^2&#X5C;)</p>",
+        r"<p>&#092;(x^2&#092;)</p>",
+        r"<p>&#x05c;(x^2&#x05c;)</p>",
+    ] {
         let nb = serde_json::json!({
             "cells": [{"cell_type": "markdown", "metadata": {}, "source": source}],
             "metadata": {}, "nbformat": 4, "nbformat_minor": 5,

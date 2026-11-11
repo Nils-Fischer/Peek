@@ -448,10 +448,25 @@ fn estimate_height(cell: &Cell) -> usize {
 /// `\(`, `\[` and `\begin{…}`. Conservative: a backslash or dollar written
 /// as an HTML entity counts too, since the browser decodes it.
 pub(crate) fn may_have_tex(html: &str) -> bool {
-    const SIGNS: [&str; 11] = [
-        "$$", "\\(", "\\[", "\\begin{", "&#92;", "&#x5c;", "&#x5C;", "&bsol;", "&#36;", "&#x24;", "&dollar;",
-    ];
-    SIGNS.iter().any(|s| html.contains(s))
+    const SIGNS: [&str; 6] = ["$$", "\\(", "\\[", "\\begin{", "&bsol;", "&dollar;"];
+    SIGNS.iter().any(|s| html.contains(s)) || has_char_reference(html, &['\\', '$'])
+}
+
+/// Whether `html` holds a numeric character reference (`&#92;`, `&#x5C;`,
+/// `&#092;`, …) for one of `chars`.
+fn has_char_reference(html: &str, chars: &[char]) -> bool {
+    html.match_indices("&#").any(|(at, _)| {
+        let rest = &html[at + 2..];
+        let (radix, digits) = match rest.strip_prefix(['x', 'X']) {
+            Some(hex) => (16, hex),
+            None => (10, rest),
+        };
+        let end = digits.find(|c: char| !c.is_digit(radix)).unwrap_or(digits.len());
+        u32::from_str_radix(&digits[..end], radix)
+            .ok()
+            .and_then(char::from_u32)
+            .is_some_and(|c| chars.contains(&c))
+    })
 }
 
 /// `$$x$$` / `$x$` → `\[x\]`. Other forms (`\begin{…}`) pass through for
