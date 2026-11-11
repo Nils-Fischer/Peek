@@ -1,0 +1,4 @@
+module PeekCoreFFI {
+    header "peek_core.h"
+    export *
+}

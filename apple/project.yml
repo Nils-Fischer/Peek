@@ -1,0 +1,151 @@
+# Generate with: cd apple && xcodegen
+# Needs apple/PeekKit/PeekCoreFFI.xcframework (scripts/build-core.sh).
+name: Peek
+options:
+  deploymentTarget:
+    macOS: "15.0"
+    iOS: "18.0"
+  createIntermediateGroups: true
+  groupSortPosition: top
+
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    DEVELOPMENT_TEAM: FLB2995A8X
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+    DEAD_CODE_STRIPPING: YES
+
+packages:
+  PeekKit:
+    path: PeekKit
+
+# Shared Info.plist content -------------------------------------------------
+x-ipynb-type: &ipynbType
+  UTImportedTypeDeclarations:
+    - UTTypeIdentifier: org.jupyter.ipynb
+      UTTypeDescription: Jupyter Notebook
+      UTTypeConformsTo: [public.json]
+      UTTypeTagSpecification:
+        public.filename-extension: [ipynb]
+        public.mime-type: [application/x-ipynb+json]
+  CFBundleDocumentTypes:
+    - CFBundleTypeName: Jupyter Notebook
+      CFBundleTypeRole: Viewer
+      LSHandlerRank: Alternate
+      LSItemContentTypes: [org.jupyter.ipynb]
+
+x-preview-extension: &previewExtension
+  CFBundleDisplayName: Peek
+  NSExtension:
+    NSExtensionPointIdentifier: com.apple.quicklook.preview
+    NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).PreviewViewController
+    NSExtensionAttributes:
+      QLSupportedContentTypes: [org.jupyter.ipynb]
+      QLSupportsSearchableItems: false
+
+# macOS: sign locally with the Apple Development certificate, no profiles.
+x-mac-signing: &macSigning
+  CODE_SIGN_STYLE: Manual
+  CODE_SIGN_IDENTITY: Apple Development
+  PROVISIONING_PROFILE_SPECIFIER: ""
+  ENABLE_HARDENED_RUNTIME: YES
+
+targets:
+  Peek:
+    type: application
+    platform: macOS
+    sources: [Peek]
+    dependencies:
+      - target: PeekPreview
+      - package: PeekKit
+    settings:
+      base:
+        <<: *macSigning
+        PRODUCT_BUNDLE_IDENTIFIER: app.peek.Peek
+        INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.developer-tools
+    info:
+      path: Support/Peek-macOS.plist
+      properties:
+        <<: *ipynbType
+        CFBundleDisplayName: Peek
+    entitlements:
+      path: Support/Peek-macOS.entitlements
+      properties:
+        com.apple.security.app-sandbox: true
+        com.apple.security.files.user-selected.read-only: true
+
+  PeekPreview:
+    type: app-extension
+    platform: macOS
+    sources: [PeekPreview]
+    dependencies:
+      - package: PeekKit
+    settings:
+      base:
+        <<: *macSigning
+        PRODUCT_BUNDLE_IDENTIFIER: app.peek.Peek.Preview
+    info:
+      path: Support/PeekPreview-macOS.plist
+      properties: *previewExtension
+    entitlements:
+      path: Support/PeekPreview-macOS.entitlements
+      properties:
+        com.apple.security.app-sandbox: true
+        # WebKit's helper processes need it inside a sandboxed extension.
+        com.apple.security.network.client: true
+
+  Peek-iOS:
+    type: application
+    platform: iOS
+    sources: [Peek]
+    dependencies:
+      - target: PeekPreview-iOS
+      - package: PeekKit
+    settings:
+      base:
+        PRODUCT_NAME: Peek
+        PRODUCT_BUNDLE_IDENTIFIER: app.peek.Peek
+        CODE_SIGN_STYLE: Automatic
+        TARGETED_DEVICE_FAMILY: "1,2"
+        EXCLUDED_ARCHS[sdk=iphonesimulator*]: x86_64
+    info:
+      path: Support/Peek-iOS.plist
+      properties:
+        <<: *ipynbType
+        CFBundleDisplayName: Peek
+        UILaunchScreen: {}
+        LSSupportsOpeningDocumentsInPlace: true
+        UISupportsDocumentBrowser: true
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: true
+
+  PeekPreview-iOS:
+    type: app-extension
+    platform: iOS
+    sources: [PeekPreview]
+    dependencies:
+      - package: PeekKit
+    settings:
+      base:
+        PRODUCT_NAME: PeekPreview
+        PRODUCT_BUNDLE_IDENTIFIER: app.peek.Peek.Preview
+        CODE_SIGN_STYLE: Automatic
+        TARGETED_DEVICE_FAMILY: "1,2"
+        EXCLUDED_ARCHS[sdk=iphonesimulator*]: x86_64
+    info:
+      path: Support/PeekPreview-iOS.plist
+      properties: *previewExtension
+
+schemes:
+  Peek:
+    build:
+      targets: { Peek: all, PeekPreview: all }
+    run:
+      config: Debug
+  Peek-iOS:
+    build:
+      targets: { Peek-iOS: all, PeekPreview-iOS: all }
+    run:
+      config: Debug

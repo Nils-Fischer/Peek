@@ -1,0 +1,359 @@
+//! Render Jupyter notebooks (`.ipynb`) to one self-contained HTML document.
+//!
+//! Parsing uses the notebook model from the `nbv` crate. Rendering is our own:
+//! markdown via pulldown-cmark, code via syntect (CSS classes), math is left
+//! in `\( \)` / `\[ \]` form for KaTeX auto-render in the host web view.
+//!
+//! Security: notebooks are untrusted. The document carries a Content Security
+//! Policy that only lets scripts with a per-render nonce run, so `<script>` in
+//! HTML outputs or markdown does not execute.
+
+mod ansi;
+mod highlight;
+mod markdown;
+
+use base64::Engine;
+use rayon::prelude::*;
+use nbv::ipynb::{Cell, MimeBundle, Notebook, Output, StreamName};
+use std::fmt::Write;
+
+/// Options for [`render_notebook`].
+#[derive(Debug, Default, Clone)]
+pub struct Options {
+    /// URL of the `assets/` folder (KaTeX, `peek.js`), with a trailing slash.
+    /// When `None`, no scripts or asset styles are linked (math stays raw TeX).
+    pub asset_base: Option<String>,
+    /// Document title. Defaults to "Notebook".
+    pub title: Option<String>,
+}
+
+#[derive(Debug)]
+pub enum Error {
+    Parse(serde_json::Error),
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Error::Parse(e) => write!(f, "not a valid notebook: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+/// Parse notebook JSON and render it to a full HTML document.
+pub fn render_notebook(json: &str, opts: &Options) -> Result<String, Error> {
+    let nb = nbv::ipynb::parse::from_str(json).map_err(Error::Parse)?;
+    Ok(render(&nb, opts))
+}
+
+/// Cells render in parallel; nearly all the time goes to highlighting.
+fn render(nb: &Notebook, opts: &Options) -> String {
+    let lang = notebook_language(nb);
+    let cells: Vec<(String, bool)> = nb
+        .cells
+        .par_iter()
+        .map(|cell| {
+            let (mut html, mut math) = (String::new(), false);
+            render_cell(&mut html, &mut math, cell, &lang);
+            (html, math)
+        })
+        .collect();
+    let mut body = String::with_capacity(cells.iter().map(|(h, _)| h.len()).sum());
+    let mut math = false;
+    for (html, m) in cells {
+        body.push_str(&html);
+        math |= m;
+    }
+    document(&body, opts, math)
+}
+
+fn notebook_language(nb: &Notebook) -> String {
+    let m = &nb.metadata;
+    let name = m
+        .language_info
+        .as_ref()
+        .map(|l| l.name.as_str())
+        .or_else(|| m.kernelspec.as_ref().and_then(|k| k.language.as_deref()))
+        .unwrap_or("python");
+    match name {
+        "ipython" | "ipython3" => "python".into(),
+        other => other.to_lowercase(),
+    }
+}
+
+/// `math`: set when the cell may hold TeX for KaTeX.
+fn render_cell(out: &mut String, math: &mut bool, cell: &Cell, lang: &str) {
+    let height = estimate_height(cell);
+    let open = |out: &mut String, kind: &str| {
+        let _ = write!(out, r#"<div class="cell {kind}" style="contain-intrinsic-size:auto {height}px">"#);
+    };
+    match cell {
+        Cell::Markdown { source } => {
+            open(out, "markdown");
+            out.push_str(r#"<div class="prompt"></div><div class="md">"#);
+            out.push_str(&markdown::to_html(source, math));
+            out.push_str("</div></div>\n");
+        }
+        Cell::Raw { source } => {
+            open(out, "raw");
+            let _ = write!(out, r#"<div class="prompt"></div><pre class="raw">{}</pre></div>"#, escape(source));
+            out.push('\n');
+        }
+        Cell::Code { source, outputs, execution_count } => {
+            let count = prompt_count(*execution_count);
+            open(out, "code");
+            let _ = write!(
+                out,
+                r#"<div class="prompt in">[{count}]:</div><div class="input">{}</div>"#,
+                highlight::code_block(source, lang)
+            );
+            // Like Jupyter, join consecutive chunks of the same stream, so
+            // `\r` progress updates collapse to their final state.
+            let mut i = 0;
+            while i < outputs.len() {
+                if let Output::Stream { name, text } = &outputs[i] {
+                    let mut joined = text.clone();
+                    i += 1;
+                    while let Some(Output::Stream { name: next, text }) = outputs.get(i) {
+                        if std::mem::discriminant(next) != std::mem::discriminant(name) {
+                            break;
+                        }
+                        joined.push_str(text);
+                        i += 1;
+                    }
+                    render_stream(out, name, &joined);
+                } else {
+                    render_output(out, math, &outputs[i]);
+                    i += 1;
+                }
+            }
+            out.push_str("</div>\n");
+        }
+        Cell::Unknown => {}
+    }
+}
+
+fn prompt_count(n: Option<u64>) -> String {
+    n.map_or_else(|| "\u{a0}".to_string(), |n| n.to_string())
+}
+
+fn render_output(out: &mut String, math: &mut bool, output: &Output) {
+    match output {
+        Output::Stream { name, text } => render_stream(out, name, text),
+        Output::ExecuteResult { data, execution_count } => {
+            let _ = write!(
+                out,
+                r#"<div class="prompt out">[{}]:</div><div class="output result">"#,
+                prompt_count(*execution_count)
+            );
+            render_bundle(out, math, data);
+            out.push_str("</div>");
+        }
+        Output::DisplayData { data } => {
+            out.push_str(r#"<div class="prompt"></div><div class="output display">"#);
+            render_bundle(out, math, data);
+            out.push_str("</div>");
+        }
+        Output::Error { ename, evalue, traceback } => {
+            let text = if traceback.is_empty() {
+                format!("{ename}: {evalue}")
+            } else {
+                traceback.join("\n")
+            };
+            let _ = write!(
+                out,
+                r#"<div class="prompt"></div><div class="output error"><pre>{}</pre></div>"#,
+                ansi::to_html(&text)
+            );
+        }
+        Output::Unknown => {}
+    }
+}
+
+fn render_stream(out: &mut String, name: &StreamName, text: &str) {
+    let class = match name {
+        StreamName::Stdout => "stdout",
+        StreamName::Stderr => "stderr",
+    };
+    let _ = write!(
+        out,
+        r#"<div class="prompt"></div><div class="output stream {class}"><pre>{}</pre></div>"#,
+        ansi::to_html(text)
+    );
+}
+
+/// Pick the richest MIME type we can show, in Jupyter's priority order
+/// (minus `application/javascript`, which never runs here).
+fn render_bundle(out: &mut String, math: &mut bool, data: &MimeBundle) {
+    if let Some(html) = &data.text_html {
+        *math |= may_have_tex(html);
+        // Custom-styled HTML usually assumes a white page; show it on a light
+        // card. pandas tables follow the page theme.
+        let class = if html.contains("<style") && !html.contains(r#"class="dataframe""#) {
+            "html light-card"
+        } else {
+            "html"
+        };
+        let _ = write!(out, r#"<div class="{class}">{html}</div>"#);
+    } else if let Some(md) = other_text(data, "text/markdown") {
+        let _ = write!(out, r#"<div class="md">{}</div>"#, markdown::to_html(&md, math));
+    } else if let Some(tex) = other_text(data, "text/latex") {
+        *math = true;
+        let _ = write!(out, r#"<div class="latex">{}</div>"#, escape(&latex_as_display(&tex)));
+    } else if let Some(svg) = other_text(data, "image/svg+xml") {
+        // As <img>, so scripts inside the SVG cannot run.
+        let b64 = base64::engine::general_purpose::STANDARD.encode(svg.as_bytes());
+        let _ = write!(out, r#"<img alt="" src="data:image/svg+xml;base64,{b64}">"#);
+    } else if let Some(png) = &data.image_png {
+        image(out, "image/png", png);
+    } else if let Some(jpeg) = other_text(data, "image/jpeg") {
+        image(out, "image/jpeg", &jpeg);
+    } else if let Some(text) = &data.text_plain {
+        let _ = write!(out, "<pre>{}</pre>", ansi::to_html(text));
+    }
+}
+
+fn image(out: &mut String, mime: &str, b64: &str) {
+    let clean: String = b64.chars().filter(|c| !c.is_ascii_whitespace()).collect();
+    let _ = write!(out, r#"<img alt="" src="data:{mime};base64,{}">"#, escape(&clean));
+}
+
+/// Rough height in px of a cell. With `content-visibility: auto`, WebKit
+/// skips layout of off-screen cells and uses this size instead, so the
+/// scroll bar is about right before the user gets there.
+fn estimate_height(cell: &Cell) -> usize {
+    const CODE_LINE: usize = 18; // 12.5px × 1.45
+    const TEXT_LINE: usize = 22; // 14px × 1.55
+    let lines = |s: &str| s.lines().count().max(1);
+    match cell {
+        Cell::Markdown { source } => lines(source) * TEXT_LINE,
+        Cell::Raw { source } => lines(source) * CODE_LINE + 20,
+        Cell::Code { source, outputs, .. } => {
+            let outputs: usize = outputs
+                .iter()
+                .map(|o| match o {
+                    Output::Stream { text, .. } => lines(text) * CODE_LINE,
+                    Output::Error { traceback, .. } => traceback.iter().map(|t| lines(t)).sum::<usize>() * CODE_LINE,
+                    Output::ExecuteResult { data, .. } | Output::DisplayData { data } => {
+                        if data.image_png.is_some() || data.other.keys().any(|k| k.starts_with("image/")) {
+                            320
+                        } else if let Some(html) = &data.text_html {
+                            html.matches("<tr").count().max(1) * 26 + 20
+                        } else {
+                            data.text_plain.as_deref().map_or(0, lines) * CODE_LINE
+                        }
+                    }
+                    Output::Unknown => 0,
+                })
+                .sum();
+            lines(source) * CODE_LINE + 20 + outputs
+        }
+        Cell::Unknown => 0,
+    }
+}
+
+fn other_text(data: &MimeBundle, mime: &str) -> Option<String> {
+    match data.other.get(mime)? {
+        serde_json::Value::String(s) => Some(s.clone()),
+        serde_json::Value::Array(parts) => {
+            Some(parts.iter().filter_map(|p| p.as_str()).collect())
+        }
+        _ => None,
+    }
+}
+
+/// Whether HTML may hold TeX that peek.js typesets: its delimiters `$$`,
+/// `\(`, `\[` and `\begin{…}`. Conservative: a backslash or dollar written
+/// as an HTML entity counts too, since the browser decodes it.
+pub(crate) fn may_have_tex(html: &str) -> bool {
+    const SIGNS: [&str; 11] = [
+        "$$", "\\(", "\\[", "\\begin{", "&#92;", "&#x5c;", "&#x5C;", "&bsol;", "&#36;", "&#x24;", "&dollar;",
+    ];
+    SIGNS.iter().any(|s| html.contains(s))
+}
+
+/// `$$x$$` / `$x$` → `\[x\]`. Other forms (`\begin{…}`) pass through for
+/// KaTeX's environment delimiters.
+fn latex_as_display(tex: &str) -> String {
+    let t = tex.trim();
+    let inner = t
+        .strip_prefix("$$")
+        .and_then(|s| s.strip_suffix("$$"))
+        .or_else(|| t.strip_prefix('$').and_then(|s| s.strip_suffix('$')));
+    match inner {
+        Some(inner) => format!("\\[{inner}\\]"),
+        None => t.to_string(),
+    }
+}
+
+/// KaTeX loads only when `math` is set: it is the only script.
+fn document(body: &str, opts: &Options, math: bool) -> String {
+    let nonce = nonce();
+    let title = escape(opts.title.as_deref().unwrap_or("Notebook"));
+    let mut head = String::new();
+    // Hosts serve assets from a custom scheme (peek://); allow it by name.
+    let assets = opts.asset_base.as_deref().map(escape).unwrap_or_default();
+    if let (Some(base), true) = (&opts.asset_base, math) {
+        let base = escape(base);
+        let _ = write!(
+            head,
+            r#"<link rel="stylesheet" href="{base}katex/katex.min.css">
+<script defer nonce="{nonce}" src="{base}katex/katex.min.js"></script>
+<script defer nonce="{nonce}" src="{base}katex/contrib/auto-render.min.js"></script>
+<script defer nonce="{nonce}" src="{base}peek.js"></script>"#
+        );
+    }
+    format!(
+        r#"<!doctype html>
+<html><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-{nonce}'; style-src 'unsafe-inline' 'self' file: {assets}; font-src 'self' file: data: {assets}; img-src 'self' file: data: {assets}">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>{title}</title>
+{head}
+<style>{BASE_CSS}</style>
+</head><body><main class="nb">
+{body}</main></body></html>
+"#
+    )
+}
+
+/// Unpredictable per render. Not for cryptography; it only has to be
+/// unknown to the notebook author when the notebook was written.
+fn nonce() -> String {
+    use std::hash::{BuildHasher, Hasher};
+    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+    h.write_u128(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or_default(),
+    );
+    format!("{:016x}", h.finish())
+}
+
+pub(crate) fn escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    escape_into(&mut out, s);
+    out
+}
+
+pub(crate) fn escape_into(out: &mut String, s: &str) {
+    let mut rest = s;
+    while let Some(i) = rest.find(['&', '<', '>', '"', '\'']) {
+        out.push_str(&rest[..i]);
+        out.push_str(match rest.as_bytes()[i] {
+            b'&' => "&amp;",
+            b'<' => "&lt;",
+            b'>' => "&gt;",
+            b'"' => "&quot;",
+            _ => "&#39;",
+        });
+        rest = &rest[i + 1..];
+    }
+    out.push_str(rest);
+}
+
+const BASE_CSS: &str = include_str!("notebook.css");

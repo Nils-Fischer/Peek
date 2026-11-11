@@ -1,0 +1,6 @@
+target/
+.DS_Store
+apple/PeekKit/PeekCoreFFI.xcframework/
+apple/*.xcodeproj/
+build/
+xcuserdata/

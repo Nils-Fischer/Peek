@@ -1,0 +1,108 @@
+//! Render the executed sample notebook (scripts/make_sample.py) end to end.
+
+use nbhtml::{Options, render_notebook};
+
+const SAMPLE: &str = include_str!("fixtures/sample.ipynb");
+
+fn render() -> String {
+    let opts = Options { asset_base: Some("file:///assets/".into()), title: None };
+    render_notebook(SAMPLE, &opts).expect("sample renders")
+}
+
+#[test]
+fn math_is_left_for_katex_in_markdown_and_outputs() {
+    let html = render();
+    assert!(html.contains(r#"<span class="math">\(e^{i\pi} + 1 = 0\)</span>"#));
+    assert!(html.contains(r#"<span class="math display">\["#));
+    // IPython Math() output arrives as text/latex `$$…$$`
+    assert!(html.contains(r#"<div class="latex">\[\displaystyle \sum_{n=1}"#));
+}
+
+#[test]
+fn code_and_fenced_blocks_are_highlighted() {
+    let html = render();
+    assert!(html.contains(r#"<span class="k">import</span>"#));
+    assert!(html.contains("fenced code"));
+}
+
+#[test]
+fn rich_outputs_are_embedded_inline() {
+    let html = render();
+    assert!(html.contains(r#"src="data:image/png;base64,iVBOR"#), "matplotlib PNG");
+    assert!(html.contains(r#"src="data:image/svg+xml;base64,"#), "SVG as <img>");
+    assert!(html.contains(r#"<table border="1" class="dataframe">"#), "pandas HTML");
+}
+
+#[test]
+fn streams_merge_and_progress_bars_collapse() {
+    let html = render();
+    assert!(html.contains("<pre>progress 5/5\n</pre>"));
+    assert!(!html.contains("progress 4/5"));
+    assert!(html.contains(r#"class="output stream stderr"><pre>a warning"#));
+}
+
+#[test]
+fn ansi_tracebacks_become_styled_spans() {
+    let html = render();
+    assert!(!html.contains('\x1b'));
+    assert!(html.contains(r#"<span class="ansi-fg-1">ZeroDivisionError</span>"#));
+}
+
+#[test]
+fn only_our_scripts_may_run() {
+    let html = render();
+    let nonce = html
+        .split("'nonce-")
+        .nth(1)
+        .and_then(|s| s.split('\'').next())
+        .expect("CSP with nonce");
+    let ours = format!(r#"nonce="{nonce}""#);
+    assert_eq!(html.matches(&ours).count(), 3, "katex, auto-render, peek.js");
+    // The notebook's own <script> is present but carries no nonce.
+    assert!(html.contains("<script>document.body.dataset.pwned = 1</script>"));
+    // Fresh nonce per render.
+    assert!(!render().contains(&ours));
+}
+
+#[test]
+fn katex_loads_only_when_there_is_math() {
+    let nb = r##"{"cells":[{"cell_type":"markdown","metadata":{},"source":"# No math"}],
+        "metadata":{},"nbformat":4,"nbformat_minor":5}"##;
+    let opts = Options { asset_base: Some("file:///assets/".into()), title: None };
+    let html = render_notebook(nb, &opts).unwrap();
+    assert!(!html.contains("katex"));
+    assert!(render().contains("katex.min.js"));
+
+    // Math that only peek.js finds: inside raw HTML, and behind an entity.
+    for source in [r"<div>$$x^2$$</div>", r"<p>&#92;(x^2&#92;)</p>"] {
+        let nb = serde_json::json!({
+            "cells": [{"cell_type": "markdown", "metadata": {}, "source": source}],
+            "metadata": {}, "nbformat": 4, "nbformat_minor": 5,
+        });
+        let html = render_notebook(&nb.to_string(), &opts).unwrap();
+        assert!(html.contains("katex.min.js"), "{source}");
+    }
+}
+
+/// Big cells are highlighted in parallel chunks, cut after a blank line.
+/// The filler has no blank lines, so the first cut is inside the string,
+/// which must stay a string.
+#[test]
+fn big_cells_highlight_like_one_pass() {
+    let filler = "x = 1\n".repeat(1000);
+    let code = format!("{filler}s = \"\"\"\n\nINSIDE_STRING\n\"\"\"\n\n{filler}y = 2\n");
+    let nb = serde_json::json!({
+        "cells": [{"cell_type": "code", "metadata": {}, "source": code, "outputs": [], "execution_count": 1}],
+        "metadata": {"language_info": {"name": "python"}}, "nbformat": 4, "nbformat_minor": 5,
+    });
+    let html = render_notebook(&nb.to_string(), &Options::default()).unwrap();
+    assert!(html.contains("INSIDE_STRING"));
+    let inside = html.split("INSIDE_STRING").next().unwrap();
+    assert!(inside.rfind(r#"<span class="s">"#) > inside.rfind("</span>"), "INSIDE_STRING is in a string span");
+    assert!(html.contains(r#"<span class="n">2</span>"#), "code after the string is code again");
+}
+
+#[test]
+fn invalid_json_is_an_error() {
+    assert!(render_notebook("{ not json", &Options::default()).is_err());
+}
