@@ -1,0 +1,28 @@
+# Client queries for the bookshop API.
+fragment BookCard on Book {
+  id
+  title
+  price(currency: EUR)
+  authors { name }
+}
+
+query SearchBooks($term: String!, $first: Int = 20, $after: String) {
+  search(term: $term, first: $first, after: $after) {
+    totalCount
+    pageInfo { hasNextPage endCursor }
+    edges {
+      node { ...BookCard }
+    }
+  }
+}
+
+mutation AddToCart($bookId: ID!, $quantity: Int! = 1) {
+  addToCart(input: { bookId: $bookId, quantity: $quantity }) {
+    cart { id itemCount total }
+    errors { field message }
+  }
+}
+
+subscription OrderStatus($orderId: ID!) {
+  orderStatusChanged(orderId: $orderId) { status updatedAt }
+}

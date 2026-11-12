@@ -1,0 +1,37 @@
+---
+title: "Fuel economy"
+author: "Ana Example"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, fig.width = 7)
+library(ggplot2)
+library(dplyr)
+```
+
+## Data
+
+The `mpg` data set has `r nrow(mpg)` cars. Mean highway mileage by class:
+
+```{r summary}
+mpg %>%
+  group_by(class) %>%
+  summarise(n = n(), hwy = mean(hwy)) %>%
+  arrange(desc(hwy))
+```
+
+## Engine size and mileage
+
+Highway mileage falls with displacement, roughly as $\text{hwy} \approx \beta_0 + \beta_1 \cdot \text{displ}$.
+
+```{r plot, echo=FALSE}
+ggplot(mpg, aes(displ, hwy, colour = class)) +
+  geom_point() +
+  geom_smooth(method = "lm", se = FALSE, colour = "black")
+```
+
+```{r model}
+fit <- lm(hwy ~ displ, data = mpg)
+summary(fit)$coefficients
+```

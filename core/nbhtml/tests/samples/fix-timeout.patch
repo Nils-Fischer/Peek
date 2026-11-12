@@ -1,0 +1,42 @@
+From 3f2a91c7d0e84b5a9c1e6f7d2b8a4c0e9d1f2a3b Mon Sep 17 00:00:00 2001
+From: Ana Example <ana@example.com>
+Date: Tue, 4 Nov 2026 10:12:44 +0100
+Subject: [PATCH] client: retry on timeout with backoff
+
+Requests that time out now retry up to three times, waiting
+0.5 s, 1 s and 2 s.
+---
+ client/http.py | 15 +++++++++++----
+ 1 file changed, 11 insertions(+), 4 deletions(-)
+
+diff --git a/client/http.py b/client/http.py
+index 8c1d2e4..b7f90a1 100644
+--- a/client/http.py
++++ b/client/http.py
+@@ -1,6 +1,7 @@
+ import json
++import time
+ import urllib.request
+-
++from urllib.error import URLError
+
+ DEFAULT_TIMEOUT = 10
+
+@@ -12,9 +13,17 @@ def get_json(url, timeout=DEFAULT_TIMEOUT):
+-    with urllib.request.urlopen(url, timeout=timeout) as resp:
+-        return json.load(resp)
++    delay = 0.5
++    for attempt in range(4):
++        try:
++            with urllib.request.urlopen(url, timeout=timeout) as resp:
++                return json.load(resp)
++        except (TimeoutError, URLError):
++            if attempt == 3:
++                raise
++            time.sleep(delay)
++            delay *= 2
+
+
+ def post_json(url, payload, timeout=DEFAULT_TIMEOUT):
+--
+2.47.0

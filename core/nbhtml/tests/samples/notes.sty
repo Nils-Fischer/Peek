@@ -1,0 +1,29 @@
+% notes.sty: boxes and shortcuts for lecture notes.
+\NeedsTeXFormat{LaTeX2e}
+\ProvidesPackage{notes}[2026/09/01 v1.2 Lecture note helpers]
+
+\RequirePackage{amsmath,amssymb}
+\RequirePackage{xcolor}
+\RequirePackage[most]{tcolorbox}
+
+\newif\if@notes@solutions
+\DeclareOption{solutions}{\@notes@solutionstrue}
+\ProcessOptions\relax
+
+\definecolor{notesblue}{HTML}{1F6FEB}
+
+\newtcolorbox{definition}[1][]{%
+  colback=notesblue!5, colframe=notesblue, title={Definition #1}}
+
+\newcommand{\R}{\mathbb{R}}
+\newcommand{\norm}[1]{\left\lVert #1 \right\rVert}
+\DeclareMathOperator*{\argmin}{arg\,min}
+
+\if@notes@solutions
+  \newenvironment{solution}{\par\noindent\textbf{Solution.}\ }{\hfill$\square$\par}
+\else
+  \RequirePackage{comment}
+  \excludecomment{solution}
+\fi
+
+\endinput

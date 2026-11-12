@@ -1,0 +1,33 @@
+Meeting notes
+=============
+
+*Date:* 3 November 2026 — *Present:* Ana, Ben, Chloé
+
+Agenda
+------
+
+1. Release plan for **v3**
+2. Flaky test in `test_upload.py`
+3. Anything else
+
+Decisions
+---------
+
+- Freeze features on Friday. Only bug fixes after that.
+- Ben owns the flaky test. Probable cause: the mock clock is not reset
+  between tests.
+
+> "Ship small, ship often." — the team motto, again.
+
+Action items
+------------
+
+- [x] Draft the release notes
+- [ ] Update the install guide
+- [ ] Check the energy formula $E = mc^2$ in the docs renders correctly
+
+```python
+def test_upload(clock):
+    clock.reset()
+    assert upload("a.txt").ok
+```

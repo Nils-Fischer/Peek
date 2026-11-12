@@ -1,0 +1,68 @@
+//! Files other than notebooks, through `render_file`.
+
+use nbhtml::{Options, render_file};
+
+fn html(name: &str, bytes: &[u8]) -> String {
+    let opts = Options { asset_base: Some("peek://local/_peek/".into()), ..Default::default() };
+    render_file(name, bytes, &opts).expect("renders").html
+}
+
+#[test]
+fn code_gets_its_grammar_from_extension_name_or_first_line() {
+    let rust = html("main.rs", b"fn main() {}\n");
+    assert!(rust.contains(r#"<span class="k">fn</span>"#), "{rust}");
+    assert!(rust.contains("<title>main.rs</title>"));
+
+    // Not in syntect's defaults; comes from the larger set.
+    let kotlin = html("App.kt", b"fun main() {}\n");
+    assert!(kotlin.contains(r#"<span class="k">fun</span>"#), "{kotlin}");
+
+    let make = html("Makefile", b"all:\n\techo hi\n");
+    assert!(make.contains(r#"<span class=""#), "Makefile is highlighted: {make}");
+
+    let script = html("deploy", b"#!/bin/sh\nif true; then echo hi; fi\n");
+    assert!(script.contains(r#"<span class="k">if</span>"#), "shebang picks shell: {script}");
+
+    let unknown = html("notes.unknownext", b"a < b\n");
+    assert!(unknown.contains("a &lt; b"));
+}
+
+#[test]
+fn markdown_files_render_as_documents() {
+    let md = html("README.md", b"# Title\n\nSome $x^2$ math.\n\n```rust\nfn x() {}\n```\n");
+    assert!(md.contains("<h1>Title</h1>"));
+    assert!(md.contains(r#"<span class="k">fn</span>"#), "fenced code highlighted");
+    assert!(md.contains("katex.min.js"), "math loads KaTeX");
+
+    let rmd = html("report.Rmd", b"```{r, echo=FALSE}\nx <- 1\n```\n");
+    assert!(rmd.contains(r#"<pre class="hl">"#) && rmd.contains("&lt;-"), "{rmd}");
+}
+
+#[test]
+fn text_decoding_and_limits() {
+    let latin1 = html("old.txt", b"caf\xe9\n");
+    assert!(latin1.contains("café"));
+
+    let utf16: Vec<u8> = [0xFF, 0xFE].into_iter().chain("hé\n".encode_utf16().flat_map(u16::to_le_bytes)).collect();
+    assert!(html("wide.txt", &utf16).contains("hé"));
+
+    let binary = render_file("blob", b"\x7fELF\x00\x01\x02", &Options::default());
+    assert!(matches!(binary, Err(nbhtml::Error::Binary)));
+
+    // Minified: one line of 1 MB is shown as plain text, not highlighted.
+    let minified = "var a=1;".repeat(1 << 17);
+    let shown = html("app.min.js", minified.as_bytes());
+    assert!(shown.contains("var a=1;var a=1;") && !shown.contains(r#"<span class="k">"#));
+
+    // 3 MB of 4-byte characters: cut at 1 MB, inside a character.
+    let big = "😀".repeat(3 << 18) + "END";
+    let shown = html("big.log", big.as_bytes());
+    assert!(!shown.contains("END") && !shown.contains('\u{fffd}'));
+    assert!(shown.contains("Showing the first 1.0 MB of 3.0 MB."), "note about the cut");
+}
+
+#[test]
+fn notebooks_still_render_through_render_file() {
+    let nb = br##"{"cells":[{"cell_type":"markdown","metadata":{},"source":"# Hi"}],"metadata":{},"nbformat":4,"nbformat_minor":5}"##;
+    assert!(html("a.ipynb", nb).contains("<h1>Hi</h1>"));
+}
