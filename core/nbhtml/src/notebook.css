@@ -45,6 +45,13 @@ pre, code { font: 12.5px/1.45 ui-monospace, "SF Mono", Menlo, monospace; }
   margin: 0; padding: 8px 12px; background: var(--code-bg);
   border: 1px solid var(--border); border-radius: 6px; overflow-x: auto;
 }
+/* render_file: a whole code file, on the page itself, without a frame. */
+main.code { padding: 28px 32px 40px; }
+main.code pre.hl {
+  padding: 0; background: none; border: 0; border-radius: 0;
+  font-size: 13px; line-height: 1.6; tab-size: 4;
+}
+main.code .note { margin: 24px 0 0; }
 /* Highlight classes from highlight.rs: comment, string, number/constant,
    keyword, function, type, variable, tag, heading, inserted, deleted. */
 .hl .c { color: var(--hl-c); } .hl .s { color: var(--hl-s); } .hl .n { color: var(--hl-n); }
@@ -104,7 +111,7 @@ table.dataframe tbody tr:nth-child(odd) { background: var(--code-bg); }
 .ansi-bg-12{background:var(--a12)} .ansi-bg-13{background:var(--a13)} .ansi-bg-14{background:var(--a14)} .ansi-bg-15{background:var(--a15)}
 
 @media (max-width: 600px) {
-  main.nb { padding: 16px 12px 32px; }
+  main.nb, main.code { padding: 16px 12px 32px; }
   .cell { grid-template-columns: minmax(0, 1fr); }
   .prompt { text-align: left; padding-top: 0; }
   .prompt:empty { display: none; }

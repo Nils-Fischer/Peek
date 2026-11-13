@@ -128,18 +128,18 @@ pub fn render_file(name: &str, bytes: &[u8], opts: &Options) -> Result<Rendered,
     let shown = &bytes[..bytes.len().min(TEXT_LIMIT)];
     let text = decode(shown).ok_or(Error::Binary)?;
     let mut math = false;
-    let mut body = match ext.as_str() {
+    let (layout, mut body) = match ext.as_str() {
         "md" | "markdown" | "mdown" | "mkd" | "mdx" | "rmd" | "qmd" => {
             let html = markdown::to_html(&text, &mut math, opts.remote_images, &mut |_| None);
-            format!(r#"<div class="md">{html}</div>"#)
+            ("nb", format!(r#"<div class="md">{html}</div>"#))
         }
-        _ => highlight::file_block(&text, name),
+        _ => ("code", highlight::file_block(&text, name)),
     };
     if shown.len() < bytes.len() {
         let mb = |n: usize| n as f64 / f64::from(1 << 20);
         let _ = write!(body, r#"<p class="note">Showing the first {:.1} MB of {:.1} MB.</p>"#, mb(shown.len()), mb(bytes.len()));
     }
-    Ok(Rendered { html: document(&body, opts, math), images: Vec::new() })
+    Ok(Rendered { html: document(&body, opts, math, layout), images: Vec::new() })
 }
 
 /// Text from UTF-8 (with or without a byte order mark) or UTF-16 with a
@@ -187,7 +187,7 @@ fn render_parsed(nb: &Notebook, opts: &Options) -> Rendered {
         math |= found.math;
         images.extend(found.images);
     }
-    Rendered { html: document(&body, opts, math), images }
+    Rendered { html: document(&body, opts, math, "nb"), images }
 }
 
 fn notebook_language(nb: &Notebook) -> String {
@@ -540,8 +540,10 @@ fn latex_as_display(tex: &str) -> String {
     }
 }
 
-/// KaTeX loads only when `math` is set: it is the only script.
-fn document(body: &str, opts: &Options, math: bool) -> String {
+/// KaTeX loads only when `math` is set: it is the only script. `layout` is
+/// the class of `<main>`: `nb` (a column of cells or Markdown) or `code`
+/// (a whole file, without a frame).
+fn document(body: &str, opts: &Options, math: bool, layout: &str) -> String {
     let nonce = nonce();
     let title = escape(opts.title.as_deref().unwrap_or("Notebook"));
     let mut head = String::new();
@@ -567,7 +569,7 @@ fn document(body: &str, opts: &Options, math: bool) -> String {
 <title>{title}</title>
 {head}
 <style>{BASE_CSS}</style>
-</head><body><main class="nb">
+</head><body><main class="{layout}">
 {body}</main></body></html>
 "#
     )
