@@ -25,36 +25,37 @@ pub struct PeekRenderResult {
     pub image_count: usize,
 }
 
-/// Render notebook JSON (`json`, `len` bytes) to an HTML document.
+/// Render a file (`bytes`, `len` bytes, named `name`) to an HTML document.
 ///
 /// # Safety
-/// `json` must point to `len` readable bytes. `asset_base`, `image_base` and
-/// `title` must be null or valid NUL-terminated UTF-8 strings.
+/// `bytes` must point to `len` readable bytes. `name`, `asset_base` and
+/// `image_base` must be null or valid NUL-terminated UTF-8 strings.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn peek_render_notebook(
-    json: *const u8,
+pub unsafe extern "C" fn peek_render_file(
+    bytes: *const u8,
     len: usize,
+    name: *const c_char,
     asset_base: *const c_char,
     image_base: *const c_char,
-    title: *const c_char,
     remote_images: bool,
 ) -> PeekRenderResult {
     let outcome = catch_unwind(AssertUnwindSafe(|| {
-        let bytes = if json.is_null() {
+        let bytes = if bytes.is_null() {
             &[][..]
         } else {
-            // SAFETY: caller guarantees `len` readable bytes at `json`.
-            unsafe { std::slice::from_raw_parts(json, len) }
+            // SAFETY: caller guarantees `len` readable bytes at `bytes`.
+            unsafe { std::slice::from_raw_parts(bytes, len) }
         };
-        let text = std::str::from_utf8(bytes).map_err(|e| format!("not UTF-8: {e}"))?;
+        // SAFETY: caller guarantees null or a valid C string.
+        let name = unsafe { opt_string(name) }.unwrap_or_default();
         let opts = nbhtml::Options {
             // SAFETY: caller guarantees null or valid C strings.
             asset_base: unsafe { opt_string(asset_base) },
             image_base: unsafe { opt_string(image_base) },
-            title: unsafe { opt_string(title) },
+            title: None,
             remote_images,
         };
-        nbhtml::render(text, &opts).map_err(|e| e.to_string())
+        nbhtml::render_file(&name, bytes, &opts).map_err(|e| e.to_string())
     }));
 
     let failure = |msg: String| PeekRenderResult {
@@ -91,7 +92,7 @@ pub unsafe extern "C" fn peek_render_notebook(
     }
 }
 
-/// Free everything in a result from [`peek_render_notebook`].
+/// Free everything in a result from [`peek_render_file`].
 ///
 /// # Safety
 /// `result` must come from this library and be freed only once.

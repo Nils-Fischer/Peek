@@ -7,7 +7,7 @@ extension UTType {
     public static let ipynb = UTType(importedAs: "org.jupyter.ipynb", conformingTo: .json)
 }
 
-/// A rendered notebook: HTML, and the output images it links under
+/// A rendered file: HTML, and the output images it links under
 /// `PeekWeb.imageBase`. Show it with `PeekWebController.load(_:)`.
 public struct RenderedNotebook: Sendable {
     public let html: String
@@ -25,26 +25,28 @@ public enum PeekRenderer {
         public var errorDescription: String? { message }
     }
 
-    /// Notebook JSON → document for `PeekWebController`. Output images come
+    /// File contents → document for `PeekWebController`. `name`, the file
+    /// name, picks the renderer (notebook, Markdown, code or text) and is
+    /// the title. Notebook output images come
     /// apart as bytes: WebKit loads them about twice as fast as base64 in
     /// the HTML. Thread-safe and CPU-bound: call it off the main actor.
     /// `remoteImages`: let https images load. Keep it off in Quick Look.
-    public static func render(_ data: Data, title: String?, remoteImages: Bool = false) throws -> RenderedNotebook {
-        try render(data, title: title, imageBase: PeekWeb.imageBase, remoteImages: remoteImages)
+    public static func render(_ data: Data, name: String?, remoteImages: Bool = false) throws -> RenderedNotebook {
+        try render(data, name: name, imageBase: PeekWeb.imageBase, remoteImages: remoteImages)
     }
 
     /// One self-contained HTML document, images embedded.
-    public static func notebookHTML(_ data: Data, title: String?, remoteImages: Bool = false) throws -> String {
-        try render(data, title: title, imageBase: nil, remoteImages: remoteImages).html
+    public static func notebookHTML(_ data: Data, name: String?, remoteImages: Bool = false) throws -> String {
+        try render(data, name: name, imageBase: nil, remoteImages: remoteImages).html
     }
 
     private static func render(
-        _ data: Data, title: String?, imageBase: String?, remoteImages: Bool
+        _ data: Data, name: String?, imageBase: String?, remoteImages: Bool
     ) throws -> RenderedNotebook {
         let result = data.withUnsafeBytes { raw in
-            peek_render_notebook(
-                raw.bindMemory(to: UInt8.self).baseAddress, raw.count, PeekWeb.assetBase, imageBase,
-                title, remoteImages)
+            peek_render_file(
+                raw.bindMemory(to: UInt8.self).baseAddress, raw.count, name, PeekWeb.assetBase, imageBase,
+                remoteImages)
         }
         defer { peek_free_result(result) }
         if let error = result.error {

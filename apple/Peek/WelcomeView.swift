@@ -14,13 +14,13 @@ struct WelcomeView: View {
                     .frame(width: 56, height: 56)
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Peek").font(.title.bold())
-                    Text("Quick Look previews for Jupyter notebooks.")
+                    Text("Quick Look previews for notebooks, Markdown and code.")
                         .foregroundStyle(.secondary)
                 }
             }
 
             VStack(alignment: .leading, spacing: 10) {
-                Label("Select a .ipynb file in Finder and press Space.", systemImage: "space")
+                Label("Select a notebook, Markdown or code file in Finder and press Space.", systemImage: "space")
                 Label {
                     Text("No preview? Turn on Peek in System Settings › General › Login Items & Extensions › Quick Look.")
                 } icon: {
@@ -35,7 +35,7 @@ struct WelcomeView: View {
                     NSWorkspace.shared.open(url)
                 }
                 Spacer()
-                Button("Open Notebook…", action: chooseNotebook)
+                Button("Open File…", action: chooseFile)
                     .keyboardShortcut(.defaultAction)
             }
         }
@@ -43,9 +43,9 @@ struct WelcomeView: View {
         .frame(width: 460)
     }
 
-    private func chooseNotebook() {
+    private func chooseFile() {
         let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.ipynb]
+        panel.allowedContentTypes = [.ipynb, .text]
         guard panel.runModal() == .OK, let url = panel.url else { return }
         Task { try? await openDocument(at: url) }
     }

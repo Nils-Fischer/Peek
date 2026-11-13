@@ -1,12 +1,12 @@
 import SwiftUI
 import WebKit
 
-/// Renders notebook data and shows it, with loading and error states.
-/// Unlike Quick Look, the app loads web images, and images next to the
-/// notebook once the user allows access to its folder.
+/// Renders a file (notebook, Markdown, code, text) and shows it, with
+/// loading and error states. Unlike Quick Look, the app loads web images,
+/// and images next to the file once the user allows access to its folder.
 public struct NotebookView: View {
     let data: Data
-    let title: String?
+    let name: String?
     let fileURL: URL?
     @State private var notebook: RenderedNotebook?
     @State private var failure: String?
@@ -16,9 +16,9 @@ public struct NotebookView: View {
     @State private var pickingFolder = false
     @State private var pickedWrongFolder = false
 
-    public init(data: Data, title: String?, fileURL: URL? = nil) {
+    public init(data: Data, name: String?, fileURL: URL? = nil) {
         self.data = data
-        self.title = title
+        self.name = name
         self.fileURL = fileURL
     }
 
@@ -28,7 +28,7 @@ public struct NotebookView: View {
         Group {
             if let failure {
                 ContentUnavailableView(
-                    "Cannot Show Notebook", systemImage: "exclamationmark.triangle",
+                    "Cannot Show File", systemImage: "exclamationmark.triangle",
                     description: Text(failure))
             } else {
                 HTMLView(notebook: notebook, folder: folder) {
@@ -39,10 +39,10 @@ public struct NotebookView: View {
             }
         }
         .task(id: data) {
-            let (data, title) = (data, title)
+            let (data, name) = (data, name)
             (notebook, failure) = (nil, nil)
             let result = await Task.detached(priority: .userInitiated) {
-                Result { try PeekRenderer.render(data, title: title, remoteImages: true) }
+                Result { try PeekRenderer.render(data, name: name, remoteImages: true) }
             }.value
             // A newer `data` cancels this task; its render must not win.
             guard !Task.isCancelled else { return }
@@ -76,8 +76,8 @@ public struct NotebookView: View {
         HStack {
             Label(
                 pickedWrongFolder
-                    ? "Choose the folder that contains this notebook."
-                    : "Images in this notebook's folder are hidden.",
+                    ? "Choose the folder that contains this file."
+                    : "Images in this file's folder are hidden.",
                 systemImage: "photo")
             Spacer()
             Button("Allow Access…") { pickingFolder = true }

@@ -10,7 +10,8 @@ import UIKit
 typealias PlatformViewController = UIViewController
 #endif
 
-/// Quick Look preview for `.ipynb` (macOS Finder, iOS Files).
+/// Quick Look preview for notebooks, Markdown, code and other text (macOS
+/// Finder, iOS Files).
 final class PreviewViewController: PlatformViewController, QLPreviewingController {
     private let web = PeekWebController()
 
@@ -23,11 +24,11 @@ final class PreviewViewController: PlatformViewController, QLPreviewingControlle
 
     func preparePreviewOfFile(at url: URL) async throws {
         let data = try Data(contentsOf: url, options: .mappedIfSafe)
-        let title = url.lastPathComponent
+        let name = url.lastPathComponent
         let render = Task.detached(priority: .userInitiated) {
-            try PeekRenderer.render(data, title: title)
+            try PeekRenderer.render(data, name: name)
         }
-        // WebKit starts while the notebook renders. prepare() blocks this
+        // WebKit starts while the file renders. prepare() blocks this
         // thread for about 30 ms, so the render starts first.
         web.prepare()
         await web.load(try await render.value)

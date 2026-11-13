@@ -14,7 +14,7 @@ struct PeekApp: App {
 
         DocumentGroup(viewing: NotebookDocument.self) { file in
             NotebookView(
-                data: file.document.data, title: file.fileURL?.lastPathComponent,
+                data: file.document.data, name: file.fileURL?.lastPathComponent,
                 fileURL: file.fileURL)
                 #if os(macOS)
                 .frame(minWidth: 640, minHeight: 480)
@@ -24,7 +24,8 @@ struct PeekApp: App {
 }
 
 struct NotebookDocument: FileDocument {
-    static let readableContentTypes: [UTType] = [.ipynb]
+    /// Text covers code, JSON, YAML, XML and Markdown.
+    static let readableContentTypes: [UTType] = [.ipynb, .text]
     let data: Data
 
     init(configuration: ReadConfiguration) throws {

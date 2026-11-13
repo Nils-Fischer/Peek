@@ -22,6 +22,8 @@ packages:
     path: PeekKit
 
 # Shared Info.plist content -------------------------------------------------
+# Imported types give extensions that macOS does not know a type, so that
+# Quick Look can send them to Peek. Another app's declaration wins over these.
 x-ipynb-type: &ipynbType
   UTImportedTypeDeclarations:
     - UTTypeIdentifier: org.jupyter.ipynb
@@ -30,11 +32,30 @@ x-ipynb-type: &ipynbType
       UTTypeTagSpecification:
         public.filename-extension: [ipynb]
         public.mime-type: [application/x-ipynb+json]
+    - UTTypeIdentifier: app.peek.source-code
+      UTTypeDescription: Source Code
+      UTTypeConformsTo: [public.source-code]
+      UTTypeTagSpecification:
+        public.filename-extension: [
+          pyi, cjs, jsx, jsonc, json5, conf, properties, env, fish, lua, jl, go, rs, kt, kts,
+          scala, sc, groovy, gradle, cs, fsx, vb, dart, zig, nim, ex, exs, erl, hrl, clj, cljs,
+          hs, lhs, ml, mli, elm, graphql, gql, tf, hcl, nix, cmake, ps1, psm1, bat, cmd, vim, el,
+          lisp, scm, rkt, asm, scss, sass, less, vue, svelte, astro, tex, sty, cls, bib, rst,
+          adoc, org, lock, cabal, dockerfile, containerfile]
+    - UTTypeIdentifier: app.peek.markdown
+      UTTypeDescription: Markdown Document
+      UTTypeConformsTo: [net.daringfireball.markdown]
+      UTTypeTagSpecification:
+        public.filename-extension: [rmd, qmd, mdx, mdown, mkd]
   CFBundleDocumentTypes:
     - CFBundleTypeName: Jupyter Notebook
       CFBundleTypeRole: Viewer
       LSHandlerRank: Alternate
       LSItemContentTypes: [org.jupyter.ipynb]
+    - CFBundleTypeName: Text
+      CFBundleTypeRole: Viewer
+      LSHandlerRank: Alternate
+      LSItemContentTypes: [public.text]
 
 x-preview-extension: &previewExtension
   CFBundleDisplayName: Peek
@@ -42,7 +63,21 @@ x-preview-extension: &previewExtension
     NSExtensionPointIdentifier: com.apple.quicklook.preview
     NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).PreviewViewController
     NSExtensionAttributes:
-      QLSupportedContentTypes: [org.jupyter.ipynb]
+      # Each type exactly: Quick Look gives a file to the system's own
+      # preview when Peek lists only a parent type (see GAPS.md).
+      # public.data: files without an extension (Dockerfile, .gitignore).
+      QLSupportedContentTypes: [
+        org.jupyter.ipynb, app.peek.source-code, app.peek.markdown,
+        net.daringfireball.markdown, public.json, public.geojson, public.yaml, public.toml,
+        public.xml, com.microsoft.ini, com.apple.log, public.patch-file,
+        public.tab-separated-values-text, public.python-script, public.swift-source,
+        public.c-source, public.c-header, public.c-plus-plus-source, public.c-plus-plus-header,
+        public.objective-c-source, public.objective-c-plus-plus-source,
+        com.netscape.javascript-source, com.microsoft.typescript, public.shell-script,
+        public.bash-script, public.zsh-script, public.ksh-script, public.csh-script,
+        public.perl-script, public.ruby-script, public.php-script, public.make-source,
+        public.assembly-source, com.sun.java-source, com.apple.rez-source, org.iso.sql,
+        public.protobuf-source, public.css, public.data]
       QLSupportsSearchableItems: false
 
 # macOS: sign locally with the Apple Development certificate, no profiles.

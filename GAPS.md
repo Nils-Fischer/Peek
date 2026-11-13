@@ -36,34 +36,69 @@ pipeline, KaTeX, the web view). What is missing is a way in for each format.
 
 ### Foundation
 
-- [ ] **One entry point in the core (M).** `render_file(name, bytes, options)` picks the renderer
-  from the file name (and content where needed): notebook, Markdown, source code, table, plain
-  text. The FFI and `PeekRenderer` call it instead of `render_notebook`.
-- [ ] **Content types (M).** Each format needs a type in `QLSupportedContentTypes` (Quick Look) and
-  in the app's document types. Many have system types (`public.python-script`,
-  `public.swift-source`, `public.json`, `net.daringfireball.markdown`); the others need imported
-  type declarations in `project.yml`.
-- [ ] **Precedence over the system previews (S, verify).** macOS has its own plain-text previews
-  for `public.json`, `public.plain-text` and source code. Check that Peek's extension wins.
-- [ ] **Files without an extension.** `Makefile`, `Dockerfile`, `LICENSE` and dotfiles get no
-  useful type from macOS. Find out what Quick Look offers here; maybe only the app can open them.
-- [ ] **Text decoding (S).** UTF-8 with or without a byte order mark, UTF-16, and a fallback
-  (Latin-1) instead of an error. Detect binary files and say so.
-- [ ] **Size limits (S).** Highlight up to a limit (for example a few MB or 100,000 lines); show
-  the rest as plain text or cut it with a note, so a huge log or minified file stays fast.
+- [x] **One entry point in the core.** `render_file(name, bytes, options)` picks notebook,
+  Markdown (also `.Rmd`, `.qmd`, `.mdx`) or text from the file name; text gets its grammar from
+  the extension, the whole name (`Makefile`) or the first line (`#!`). FFI: `peek_render_file`.
+- [x] **Content types.** About 40 types in `QLSupportedContentTypes`, plus imported types
+  `app.peek.source-code` (70 extensions) and `app.peek.markdown` for extensions that macOS has
+  no type for. The app opens `public.text`. List every new type **exactly**: a parent type such
+  as `public.source-code` loses to the system (see below). Traps: `.R` is
+  `com.apple.rez-source`, `.ts` is `public.mpeg-2-transport-stream`.
+- [x] **Precedence over the system previews (checked 2026-11-12, macOS 27.2, `qlmanage -p`).**
+  - Peek wins for each type it lists exactly: JSON, YAML, TOML, XML, logs, diffs, C, JS, TSX,
+    Python, Swift, shell, Makefile, and imported types (`.rs`, `.go`).
+  - The system wins for types Peek covers only through a parent type (`public.source-code`).
+  - The system always wins for `public.plain-text` (`.txt`, `LICENSE`), CSV and HTML, even when
+    listed exactly. CSV tables in Quick Look are not possible; the app can still show them.
+  - Markdown: another installed extension (Obsidian here) won over Peek. Between third-party
+    extensions the user picks in System Settings. Not tested further.
+  - Not yet checked in Finder (space bar), only with `qlmanage`.
+- [x] **Files without an extension (Quick Look).** Listing `public.data` sends untyped files
+  (`Dockerfile`, `.gitignore`, `.env`, `.zshrc`) to Peek; PDFs, images, fonts, archives and
+  other typed files stay with the system. For a binary file Peek returns an error, and Quick
+  Look shows its own file card. `Makefile` is `public.make-source`. `LICENSE` and `README` are
+  `public.plain-text`, which the system keeps.
+- [ ] **Files without an extension (app).** The app opens only `public.text`, so it cannot open
+  `Dockerfile` or `.gitignore`.
+- [x] **Text decoding.** UTF-8 with or without a byte order mark, UTF-16 with a byte order mark,
+  else Latin-1. A NUL byte in the first 8 KB means binary. Not handled: UTF-16 without a byte
+  order mark (counts as binary), other legacy encodings.
+- [x] **Size limits.** Text files are cut at 1 MB with a note. Highlighting takes about
+  120–250 ms per MB. A 1 MB file on one line (minified) is still one long line.
+- [ ] **Incremental rendering (M–L), so no file is cut.** Show the first screen at once, then
+  stream the rest: highlight in chunks (the chunk splitter exists), send each chunk to the web
+  view as it is done (for example through the `peek://` scheme or `evaluateJavaScript`), and
+  append it. Plain text first, colors after, is one option. Then remove the 1 MB cut. Also
+  for notebooks: cells in order as they finish.
+
+## Test set
+
+- [x] **Sample files in the repo.** 123 files in `core/nbhtml/tests/samples` (bat, Linguist,
+  hand-written; see its README). `tests/samples.rs` renders each and checks for highlighting,
+  and that every extension in `project.yml` has a sample. Edge cases are generated in
+  `tests/files.rs`. Found and fixed: no grammar for `.geojson`, `.jsonc`, `.json5` (now JSON),
+  `.csh` (now bash), `.astro` (now HTML), `.vb` (now ASP's VBScript); minified files took 4 s
+  per MB (lines over 20,000 bytes are now plain text).
+- [ ] **Empty files and a large-file speed test.** Not in the set yet. A speed test would need a
+  time limit, which is flaky on CI; maybe a separate benchmark instead.
 
 ### Formats
 
-- [ ] **Source code (M).** All languages in the syntax set: Python, R, Julia, JavaScript and
-  TypeScript, Swift, Kotlin, Java, C, C++ and Objective-C, C#, Go, Rust, Ruby, PHP, shell, SQL,
-  Lua, Haskell, Scala, Dart, Zig and more. Line numbers, the same light and dark colors as
-  notebooks.
-- [ ] **Markdown (M).** `.md` and `.markdown`, with GitHub-flavoured tables and task lists, math,
-  highlighted code blocks, front matter shown as a block, relative images (app only, as for
-  notebooks). The README promised this as the second format.
-- [ ] **Config and data text (S).** JSON (with pretty-printing for one-line files), YAML, TOML,
-  INI, `.env`, XML, `.plist` (text form).
-- [ ] **Tables (M).** CSV and TSV as a table, with a row limit for large files.
+- [x] **Source code.** All languages in the syntax set, same colors as notebooks.
+- [ ] **Line numbers (S).** Code files have none yet.
+- [ ] **`.ts` files.** macOS types `.ts` as an MPEG-2 video stream, so TypeScript files do not
+  reach Peek (`.tsx` does).
+- [x] **Markdown.** GitHub-flavoured tables and task lists, math, highlighted code blocks,
+  relative images in the app. Another Markdown extension may win in Quick Look (see above).
+- [ ] **Markdown front matter (S).** YAML front matter renders as a rule and a paragraph.
+- [x] **Config and data text.** JSON, YAML, TOML, INI, `.env`, XML as highlighted text.
+- [ ] **One-line JSON (S).** Pretty-print minified JSON. Lines over 20,000 bytes are plain text
+  now, so minified JSON has no colors. Needs key order kept (`serde_json` `preserve_order`).
+- [ ] **Approximate grammars.** `.vb`, `.csh` and `.astro` use a near grammar (VBScript, bash,
+  HTML). A real grammar could be added as a `.sublime-syntax` file.
+- [ ] **`.plist` (S).** Not claimed: binary plists would only show the file card.
+- [ ] **Tables (M).** CSV and TSV as a table, with a row limit for large files. App only for CSV:
+  Quick Look keeps CSV for its own table (TSV not checked).
 - [ ] **Notebook-like formats (M).** R Markdown (`.Rmd`), Quarto (`.qmd`), MyST Markdown, and
   Jupytext percent scripts (`# %%` cells) rendered like notebooks.
 - [ ] **Other documents (S each).** LaTeX source (`.tex`), reStructuredText, diffs and patches
@@ -86,6 +121,11 @@ pipeline, KaTeX, the web view). What is missing is a way in for each format.
 - [ ] **Alt text.** Output images have empty alt text (accessibility).
 
 ## Speed
+
+- [ ] **First use of a grammar (S–M).** Some grammars cost 30–70 ms the first time they are
+  used, even for a one-line file (Scala, SCSS, Less, Emacs Lisp); the base cost is about 10 ms.
+  syntect compiles regexes on first use. Ideas: compile the common grammars while WebKit
+  starts, or keep the extension process warm.
 
 - [ ] **WebKit start-up is the floor (about 60–80 ms).** Untested idea: return to Quick Look on
   first paint instead of `didFinish`. Streaming the document only helps if that works.

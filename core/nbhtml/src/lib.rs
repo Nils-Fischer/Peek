@@ -83,12 +83,15 @@ struct Ctx<'a> {
 #[derive(Debug)]
 pub enum Error {
     Parse(serde_json::Error),
+    /// Not text. Quick Look then shows its own preview (the file's icon).
+    Binary,
 }
 
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Error::Parse(e) => write!(f, "not a valid notebook: {e}"),
+            Error::Binary => write!(f, "this is a binary file; Peek shows only text"),
         }
     }
 }
@@ -107,6 +110,60 @@ pub fn render_notebook(json: &str, opts: &Options) -> Result<String, Error> {
 pub fn render(json: &str, opts: &Options) -> Result<Rendered, Error> {
     let nb: Notebook = serde_json::from_str(json).map_err(Error::Parse)?;
     Ok(render_parsed(&nb, opts))
+}
+
+/// Largest part of a text file that Peek shows. Highlighting takes about
+/// 120–250 ms per MB, depending on the grammar.
+const TEXT_LIMIT: usize = 1 << 20;
+
+/// Render any file Peek shows: a notebook, Markdown, or other text (code,
+/// data, logs). `name`, the file name, picks the renderer and the grammar,
+/// and is the title unless `opts.title` is set.
+pub fn render_file(name: &str, bytes: &[u8], opts: &Options) -> Result<Rendered, Error> {
+    let opts = &Options { title: opts.title.clone().or_else(|| Some(name.to_string())), ..opts.clone() };
+    let ext = name.rsplit_once('.').map_or("", |(_, e)| e).to_ascii_lowercase();
+    if ext == "ipynb" {
+        return render(&String::from_utf8_lossy(bytes), opts);
+    }
+    let shown = &bytes[..bytes.len().min(TEXT_LIMIT)];
+    let text = decode(shown).ok_or(Error::Binary)?;
+    let mut math = false;
+    let mut body = match ext.as_str() {
+        "md" | "markdown" | "mdown" | "mkd" | "mdx" | "rmd" | "qmd" => {
+            let html = markdown::to_html(&text, &mut math, opts.remote_images, &mut |_| None);
+            format!(r#"<div class="md">{html}</div>"#)
+        }
+        _ => highlight::file_block(&text, name),
+    };
+    if shown.len() < bytes.len() {
+        let mb = |n: usize| n as f64 / f64::from(1 << 20);
+        let _ = write!(body, r#"<p class="note">Showing the first {:.1} MB of {:.1} MB.</p>"#, mb(shown.len()), mb(bytes.len()));
+    }
+    Ok(Rendered { html: document(&body, opts, math), images: Vec::new() })
+}
+
+/// Text from UTF-8 (with or without a byte order mark) or UTF-16 with a
+/// byte order mark; other bytes are read as Latin-1. `None`: binary.
+/// The end may be cut inside a character: that character is dropped.
+fn decode(bytes: &[u8]) -> Option<String> {
+    let utf16 = |be: bool| {
+        let units = bytes[2..].chunks_exact(2).map(|p| if be { u16::from_be_bytes([p[0], p[1]]) } else { u16::from_le_bytes([p[0], p[1]]) });
+        char::decode_utf16(units).map(|c| c.unwrap_or('\u{fffd}')).collect()
+    };
+    match bytes {
+        [0xFF, 0xFE, ..] => return Some(utf16(false)),
+        [0xFE, 0xFF, ..] => return Some(utf16(true)),
+        _ => {}
+    }
+    if bytes[..bytes.len().min(8192)].contains(&0) {
+        return None;
+    }
+    let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
+    Some(match std::str::from_utf8(bytes) {
+        Ok(s) => s.to_string(),
+        Err(e) if e.error_len().is_none() => String::from_utf8_lossy(&bytes[..e.valid_up_to()]).into_owned(),
+        Err(_) => bytes.iter().map(|&b| char::from(b)).collect(),
+    })
 }
 
 /// Cells render in parallel; nearly all the time goes to highlighting.

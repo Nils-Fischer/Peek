@@ -84,6 +84,41 @@ pub fn code_block(code: &str, lang: &str) -> String {
         Some((syntax, ss)) => highlight(code, syntax, ss, false),
         None => None,
     };
+    pre(body, code)
+}
+
+/// Longest line that is highlighted, in bytes. Minified files are one long
+/// line, which no chunk boundary splits: 1 MB of minified JavaScript takes
+/// about 4 s. Editors stop at a similar limit (VS Code: 20,000).
+const LONG_LINE: usize = 20_000;
+
+/// A whole file as a highlighted `<pre>`. The grammar comes from the file
+/// extension, then the whole name (`Makefile`), then the first line
+/// (`#!/bin/sh`). Unknown files, and files with a very long line, are plain
+/// text.
+pub fn file_block(code: &str, name: &str) -> String {
+    if code.split('\n').any(|line| line.len() > LONG_LINE) {
+        return pre(None, code);
+    }
+    let ext = name.rsplit_once('.').map_or(name, |(_, e)| e);
+    // Extensions without a grammar of their own: the closest one.
+    let ext = match ext.to_ascii_lowercase().as_str() {
+        "geojson" | "jsonc" | "json5" => "json",
+        "csh" | "tcsh" => "bash",
+        "astro" => "html",
+        "vb" | "vbs" => "asa", // ASP's grammar is VBScript
+        _ => ext,
+    };
+    let first = code.lines().next().unwrap_or("");
+    type Find<'a> = &'a dyn Fn(&'static SyntaxSet) -> Option<&'static SyntaxReference>;
+    let in_sets = |find: Find| [&*SYNTAXES, &*EXTRA].into_iter().find_map(|ss| find(ss).map(|s| (s, ss)));
+    let found = in_sets(&|ss| ss.find_syntax_by_extension(ext))
+        .or_else(|| in_sets(&|ss| ss.find_syntax_by_extension(name)))
+        .or_else(|| in_sets(&|ss| ss.find_syntax_by_first_line(first)));
+    pre(found.and_then(|(syntax, ss)| highlight(code, syntax, ss, false)), code)
+}
+
+fn pre(body: Option<String>, code: &str) -> String {
     let body = body.unwrap_or_else(|| escape(code));
     format!(r#"<pre class="hl"><code>{body}</code></pre>"#)
 }

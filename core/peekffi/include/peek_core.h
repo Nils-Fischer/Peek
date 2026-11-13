@@ -20,17 +20,18 @@ typedef struct {
     size_t image_count;
 } PeekRenderResult;
 
-/// Render Jupyter notebook JSON to an HTML document.
+/// Render a file (notebook, Markdown, code or other text) to an HTML document.
+/// `name`: the file name; it picks the renderer and is the title.
 /// `asset_base`: URL of the web assets folder with trailing slash, or NULL.
 /// `image_base`: URL that output images are served under, with trailing
 ///   slash. Non-NULL: images come back in `images` and the HTML links them.
 ///   NULL: images are embedded as data: URIs.
 /// `remote_images`: let https images load (off for Quick Look).
-PeekRenderResult peek_render_notebook(const uint8_t *_Nullable json, size_t len,
-                                      const char *_Nullable asset_base,
-                                      const char *_Nullable image_base,
-                                      const char *_Nullable title,
-                                      bool remote_images);
+PeekRenderResult peek_render_file(const uint8_t *_Nullable bytes, size_t len,
+                                  const char *_Nullable name,
+                                  const char *_Nullable asset_base,
+                                  const char *_Nullable image_base,
+                                  bool remote_images);
 
-/// Free everything in a result from peek_render_notebook().
+/// Free everything in a result from peek_render_file().
 void peek_free_result(PeekRenderResult result);
