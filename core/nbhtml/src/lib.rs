@@ -146,6 +146,12 @@ pub fn render_file(name: &str, bytes: &[u8], opts: &Options) -> Result<Rendered,
     Ok(Rendered { html: document(&body, opts, math, layout), images: Vec::new() })
 }
 
+/// A text file as a highlighted `<pre>`, with no size limit. For the
+/// benchmark (`examples/bench.rs`).
+pub fn highlight_file(name: &str, text: &str) -> String {
+    highlight::file_block(text, name)
+}
+
 /// Text from UTF-8 (with or without a byte order mark) or UTF-16 with a
 /// byte order mark; other bytes are read as Latin-1. `None`: binary.
 /// The end may be cut inside a character: that character is dropped.

@@ -42,7 +42,11 @@ cargo test
 cargo run --release -p nbhtml -- notebook.ipynb > out.html   # or any other file
 swiftc -O -o /tmp/snapshot scripts/snapshot.swift && /tmp/snapshot out.html out.png 1000 dark
 uv run scripts/make_sample.py   # regenerate the fixture (needs a working Jupyter kernel)
+cargo run --release -p nbhtml --example bench -- --size 1M,10M   # highlighting speed on large inputs
 ```
+
+The benchmark makes its inputs (1 MB and more) from `core/nbhtml/tests/samples` each run, so the
+repo holds no large files. `--write DIR` saves them, for example to open in Quick Look.
 
 ### Rust toolchain
 
