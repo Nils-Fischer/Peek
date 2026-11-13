@@ -322,3 +322,8 @@ def _parse_args():
 
 if __name__ == "__main__":
     main()
+
+class Loader:
+    @staticmethod
+    def describe(name: str, count: int) -> str:
+        return f"{name}: {count:#04x}"

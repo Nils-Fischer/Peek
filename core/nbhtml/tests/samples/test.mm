@@ -66,3 +66,6 @@ int main() {
     [pool release];
     return 0;
 }
+
+// Bridge C++ lambda and ObjC block
+auto cpp_fn = [self](int x) { return [self transformValue:x]; };

@@ -46,3 +46,11 @@ resource "github_repository_deploy_key" "repo_deploy_key" {
   key        = tls_private_key.deploy_key.public_key_openssh
   read_only  = var.read_only
 }
+
+# IAM policy document
+locals {
+  ports = [for p in [80, 443] : p if p > 0]
+  policy = <<-EOT
+    { "Version": "2012-10-17" }
+  EOT
+}

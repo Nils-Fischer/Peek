@@ -73,3 +73,6 @@ object node11 {
 
 
 }
+
+//> using scala "3.3.1"
+val msg = s"Port: ${8080 + 1}"

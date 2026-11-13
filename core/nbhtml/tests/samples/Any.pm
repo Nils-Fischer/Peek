@@ -98,3 +98,9 @@ sub _apply {
 =cut
 
 "What???";
+
+sub normalize ($self, $str = '') {
+    my @words = qw(alpha beta gamma);
+    $str =~ s{\A\s+|\s+\z}{}g;
+    return "@{[ join ',', @words ]}: $str";
+}

@@ -25,5 +25,9 @@
         "age": null,
         "isCustomer": false,
         "children": []
+    },
+    {
+        "escaped": "quote: \" newline: \n unicode: \u00A9",
+        "avogadro": 6.02214076e23
     }
 ]

@@ -49,3 +49,10 @@ job "web" {
     }
   }
 }
+
+      template {
+        data = <<EOH
+UPSTREAM="${NOMAD_UPSTREAM_ADDR_api}"
+EOH
+        destination = "local/app.env"
+      }

@@ -76,3 +76,10 @@ definitions:
         properties:
             property:
                 type: integer
+
+# Anchors, block scalars and flow collections
+x-lint: &lint
+    if: ${{ !cancelled() }}
+    tags: [lint, "ci", 3]
+    run: |
+        cargo clippy --all-targets

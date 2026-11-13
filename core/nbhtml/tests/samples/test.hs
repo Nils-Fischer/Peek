@@ -84,3 +84,7 @@ pString = do
   str <- char '\"' *> manyTill L.charLiteral (char '\"')
   return $ String (T.pack str)
 {-# INLINABLE pString #-}
+
+data Expr a where
+  LitInt :: !Int -> Expr Int
+  Add    :: Expr Int -> Expr Int -> Expr Int

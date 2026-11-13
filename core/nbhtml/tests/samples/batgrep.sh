@@ -509,3 +509,8 @@ fi
 }
 pager_exec main
 exit $?
+
+declare -A seen=(["key"]=1)
+cat <<'EOF' >/dev/null
+heredoc content
+EOF

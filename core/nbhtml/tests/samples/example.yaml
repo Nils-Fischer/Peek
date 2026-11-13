@@ -32,3 +32,9 @@ emails:
       - bill@example.com
     supervisors:
       - george@example.com
+
+defaults: &defaults
+  timeout: !!int 30
+  retries: [1, 2, 5]
+production:
+  <<: *defaults

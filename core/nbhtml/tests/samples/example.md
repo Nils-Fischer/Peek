@@ -37,3 +37,7 @@ First Header | Second Header
 ------------ | -------------
 Content from cell 1 | Content from cell 2
 Content in the first column | Content in the second column
+
+Euler's identity $e^{i\pi} + 1 = 0$ and display math:
+
+$$\sum_{k=1}^{n} k = \frac{n(n+1)}{2}$$

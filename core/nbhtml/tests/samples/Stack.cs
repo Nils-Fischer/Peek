@@ -60,5 +60,10 @@ namespace StackImplementation
 
             return $"Stack: [{depiction}]";
         }
+
+        /// <summary>Generic async helper</summary>
+        [Obsolete("Use PopAsync<T>")]
+        public async Task<T?> PopAsync<T>() where T : class =>
+            await Task.FromResult<T?>(default); // line comment
     }
 }

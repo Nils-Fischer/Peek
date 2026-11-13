@@ -3582,3 +3582,10 @@ rm -rf time_real_* >& /dev/null
 rm -rf dyn_real_* >& /dev/null
 rm -rf damp_* >& /dev/null
 rm -rf io_format >& /dev/null
+
+@ idx = 1
+switch ($argv[1])
+  case "--clean":
+    alias rm_all 'rm -rf !:1'
+    breaksw
+endsw

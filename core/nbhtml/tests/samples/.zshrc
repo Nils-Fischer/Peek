@@ -22,3 +22,8 @@ fi
 
 [[ -f ~/.zshrc.local ]] && source ~/.zshrc.local
 source ~/.config/zsh/git-prompt.zsh
+
+typeset -A opts
+for f in *(N.); do
+  print -r -- "${(U)f:t}"
+done

@@ -108,4 +108,12 @@ $doe->setName('John Doe');
 
 $ending = 2 > 3 ? "yep" : "nah";
 
+#[Override]
+public function render(int $status): string {
+    $label = match ($status) { 200 => 'OK', default => 'ERR' };
+    return <<<HTML
+    <div class="status">{$label}</div>
+    HTML;
+}
+
 ?>

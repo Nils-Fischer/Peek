@@ -159,3 +159,10 @@ impl Drop for OutputType {
         }
     }
 }
+
+macro_rules! raw_pat {
+    ($e:expr) => { concat!(r#"prefix_"#, $e) };
+}
+pub async unsafe fn read_buf<const N: usize>(ptr: *const u8) -> &'static str {
+    raw_pat!("ok")
+}

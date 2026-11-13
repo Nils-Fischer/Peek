@@ -37,3 +37,11 @@ public class Main
         }
     }
 }
+
+public record Event(String kind, int code) {
+    public String toJson() {
+        return """
+            {"kind": "%s", "code": %d}
+            """.formatted(kind, code);
+    }
+}

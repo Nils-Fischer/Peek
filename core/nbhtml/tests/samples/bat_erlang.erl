@@ -70,3 +70,6 @@ test_function([_|_]) -> list;
 test_function(<<_/binary>>) ->  binary;
 test_function(_) ->
     undefined.
+
+parse_packet(<<?MODULE_TAG:8, Len:16/big, Payload:Len/binary, _/binary>>) ->
+    [B bsr 1 || <<B:8>> <= Payload].

@@ -60,3 +60,9 @@ int main(int argc, char **argv)
     printf("true is #define true %d\n", true);
     return 0;
 }
+
+#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
+#define SWAP(a, b) do { \
+    typeof(a) _tmp = (a); (a) = (b); (b) = _tmp; \
+} while (0)
+#endif

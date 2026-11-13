@@ -7,3 +7,7 @@ RUN apt-get install bash-completion
 RUN echo "source /usr/share/bash-completion/bash_completion" >> /root/.bashrc
 
 CMD ["/lib/systemd/systemd"]
+
+# Systemd test container
+ARG DEBIAN_TAG=bullseye
+ENV container=docker

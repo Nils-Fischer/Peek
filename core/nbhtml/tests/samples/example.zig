@@ -105,3 +105,12 @@ const more_hex = 0x1234_5678.9ABC_CDEFp-10;
 fn max(comptime T: type, a: T, b: T) T {
     return if (a > b) a else b;
 }
+
+pub fn max(comptime T: type, a: T, b: T) T {
+    errdefer unreachable;
+    const multi = \\first line
+                  \\second line
+    ;
+    _ = multi;
+    return if (a > b) a else b;
+}

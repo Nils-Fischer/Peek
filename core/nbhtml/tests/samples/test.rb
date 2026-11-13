@@ -20,3 +20,9 @@ class ContactsController < ApplicationController
     params.require(:contact).permit(:name, :email, :content)
   end
 end
+
+# Comment line
+KEYWORDS = %i[select from where].freeze
+QUERY = <<~SQL
+  SELECT * FROM users WHERE name ~ #{/^[a-z]+/i.source}
+SQL

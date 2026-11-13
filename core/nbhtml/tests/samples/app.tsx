@@ -33,3 +33,8 @@ export const App = () => {
     </>
   );
 };
+
+// Generic list item
+export const Badge = <T extends string>({ label }: { label: T }) => (
+  <span title={`Badge: ${label}`}>{label}</span>
+);

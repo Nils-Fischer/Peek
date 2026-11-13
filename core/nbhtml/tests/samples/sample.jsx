@@ -21,3 +21,11 @@ module.exports = React.createClass({
     </div>;
   }
 });
+
+// JSX fragment and block comment
+const Footer = ({ year = 2026 }) => (
+  <>
+    {/* JSX comment */}
+    <footer data-label={`year-${year}`}>&copy; {year}</footer>
+  </>
+);

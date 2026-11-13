@@ -27,3 +27,7 @@ clean:
 	$(RM) -r $(BUILD)
 
 -include $(DEPS)
+
+ifdef DEBUG
+  CFLAGS += -O0 -g3
+endif

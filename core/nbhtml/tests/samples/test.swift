@@ -262,7 +262,9 @@ class ViewController: UIViewController {
     
 }
 
-
-
-
-
+@MainActor
+actor DataStore<T: Sendable> where T: Equatable {
+    func fetch() async throws -> String {
+        return #"Raw \(T.self) string"#
+    }
+}

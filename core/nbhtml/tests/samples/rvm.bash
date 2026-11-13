@@ -55,3 +55,8 @@ else
   echo "Error sourcing RVM!"  1>&2
   exit 1
 fi
+
+(( rvm_loaded = 1 ))
+cat <<-'EOF' >/dev/null
+  RVM helper loaded
+EOF

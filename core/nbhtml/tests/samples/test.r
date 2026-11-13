@@ -168,3 +168,6 @@ v <- c(7,12,28,3,41)
 # Give the chart file a name.
 png(file = "line_chart_label_colored.jpg")
 plot(v,type = "o", col = "red", xlab = "Month", ylab = "Rain fall", main = "Rain fall chart")
+
+`clean_path` <- r"(C:\Users\data\file.csv)"
+result <- mtcars |> subset(cyl == 6) |> nrow()

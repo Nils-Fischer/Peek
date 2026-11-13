@@ -57,3 +57,9 @@ set LDLIBS= ^
 )
 
 lld-link.exe %LINK_FILES% -out:"%OUTPUT%" %LDFLAGS% %LDLIBS%
+
+@setlocal EnableDelayedExpansion
+@set "SCRIPT_DIR=%~dp0"
+@if exist "!SCRIPT_DIR!config.ini" (
+    @echo Found !SCRIPT_DIR:~0,-1!
+)

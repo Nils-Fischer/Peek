@@ -24,3 +24,10 @@ for f in "${archives[@]}"; do
     rm -f -- "$f"
 done
 log "done: ${#archives[@]} archives, kept $KEEP"
+
+(( total = 10#08 + 1 ))
+if [[ $dest == @(s3|gs)://* ]]; then
+    cat <<-EOF
+	Transferred $total snapshots
+	EOF
+fi

@@ -27,3 +27,9 @@
 \pagestyle{fancy}
 \fancyhead[LE,RO]{\thepage}
 \fancyhead[RE]{\leftmark}
+
+\if@twoside
+  \fancyhead[LE,RO]{\thepage}
+\else
+  \fancyhead[R]{\thepage}
+\fi

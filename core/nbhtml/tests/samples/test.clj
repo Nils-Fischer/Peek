@@ -56,3 +56,6 @@
     (log)
     (log "Message"))
   
+
+(defn ^:private summarize [{:keys [id items]}]
+  (mapv #?(:clj #(str id "-" %) :cljs identity) items))

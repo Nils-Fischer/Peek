@@ -953,3 +953,8 @@ process.stdin.pipe(
     console.log(out);
   })
 );
+
+class Counter {
+  #count = 0n;
+  async bump(step = 1n) { return `${this.#count += step ?? 0n}`; }
+}

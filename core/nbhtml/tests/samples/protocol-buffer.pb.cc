@@ -325,3 +325,7 @@ void Person::Swap(Person* other) {
 }  // namespace persons
 
 // @@protoc_insertion_point(global_scope)
+
+[[nodiscard]] constexpr auto kSchema = R"proto(
+  syntax = "proto3";
+)proto";

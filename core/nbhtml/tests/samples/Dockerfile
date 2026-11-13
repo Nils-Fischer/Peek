@@ -17,3 +17,8 @@ EXPOSE 80/tcp
 VOLUME [/var/lib/mysql/data]
 
 ENTRYPOINT ["/usr/bin/entrypoint.sh"]
+
+# syntax=docker/dockerfile:1
+FROM alpine:3.19 AS builder
+HEALTHCHECK --interval=30s CMD ["/bin/true"]
+COPY --from=builder /app/bin /usr/local/bin/

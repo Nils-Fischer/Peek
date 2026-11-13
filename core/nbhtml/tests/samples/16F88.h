@@ -84,3 +84,9 @@ private:
 	uint8_t SetCarry(bool val);
 	uint16_t GetPCHFinalBits();
 };
+
+#pragma once
+namespace mcu {
+template <typename Reg = uint8_t>
+constexpr Reg mask(Reg bit) noexcept { return static_cast<Reg>(1U << bit); }
+}

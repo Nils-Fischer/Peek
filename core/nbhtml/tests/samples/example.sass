@@ -74,3 +74,8 @@ body
   src: url(example.ttf) format("ttf")
   src: local("Comic Sans MS")
 
+@use 'sass:math'
+%btn-base
+  padding: math.div(16px, 2)
+  &:hover
+    color: if($theme_dark, #fff, #000)

@@ -13,3 +13,9 @@ stdenv.mkDerivation rec {
     python27
   ];
 }
+
+  /* Multi-line build phase */
+  postInstall = let binDir = "$out/bin"; in ''
+    mkdir -p ${binDir}
+    echo ''$PATH > ${binDir}/env.txt
+  '';

@@ -36,3 +36,9 @@
    - [-] get code review
    - [ ] merge into master
 
+* TODO [#A] Document link syntax :docs:
+:PROPERTIES:
+:CREATED: [2026-11-12 Thu]
+:END:
+# Comment line
+See [[https://orgmode.org][Org Mode]].

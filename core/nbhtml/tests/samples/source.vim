@@ -90,3 +90,8 @@ silent %s/regex/not_regex/
 
 filetype plugin indent on
 syntax enable
+
+augroup PeekHighlight
+  autocmd!
+  autocmd BufReadPost *.peek nnoremap <buffer> <silent> q :bwipeout<CR>
+augroup END

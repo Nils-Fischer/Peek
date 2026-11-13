@@ -75,3 +75,12 @@ function fish_greeting
     echo
     set_color normal
 end
+
+function greet --argument-names name
+    switch $name
+        case 'admin*' root
+            echo "Hello, $name[1]"
+        case '*'
+            and echo 'Guest'
+    end
+end

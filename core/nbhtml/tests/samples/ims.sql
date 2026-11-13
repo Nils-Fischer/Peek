@@ -264,3 +264,10 @@ attendances a,
 sessions s
 where p.participant_id = a.participant_id
 and a.session_id = s.session_id;
+
+WITH ranked AS (
+    SELECT id, CASE WHEN amount > 0 THEN 'credit' ELSE 'debit' END AS kind,
+           ROW_NUMBER() OVER (PARTITION BY account_id ORDER BY created_at DESC) AS rn
+    FROM transactions
+)
+SELECT * FROM ranked WHERE rn = 1;

@@ -53,3 +53,9 @@ addr_red: .word red
 addr_green: .word green
 addr_blue: .word blue
 
+#define SYS_EXIT 1
+.macro SAVE_REGS
+    stmfd sp!, {r4-r11, lr} /* block comment */
+.endm
+1:  ldr r0, =0xDEADBEEF @ inline comment
+    b 1b

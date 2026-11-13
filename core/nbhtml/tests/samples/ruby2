@@ -1,2 +1,8 @@
 #! /usr/bin/env ruby -w -Ilib:test
 puts "Ruby"
+
+class Greeter
+  def initialize(name = :world) = @name = name
+  def greet(times = 2) = (1..times).map { |i| "[#{i}] Hello, #{@name}!" }
+end
+puts Greeter.new.greet.grep(/^\[1\]/)

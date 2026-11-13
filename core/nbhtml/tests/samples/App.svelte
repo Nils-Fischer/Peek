@@ -63,3 +63,9 @@
 		<List {page}/>
 	{/if}
 </main>
+
+{#if items?.length}
+  {#each items as { id, label } (id)}
+    <input bind:value={label} on:keydown|preventDefault={handleKey} />
+  {/each}
+{/if}

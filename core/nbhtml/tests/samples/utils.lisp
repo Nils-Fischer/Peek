@@ -78,3 +78,7 @@ tl;dr: DWIM SETF function for HASHGET."
   (apply #'at doc keys))
 (defun (setf @) (new-value doc key &rest more-keys)
   (apply #'(setf at) new-value doc key more-keys))
+
+#| Block comment for CLOS method |#
+(defmethod describe-path ((p pathname))
+  (format nil "Path ~A ends with ~C" (merge-pathnames p #p"/tmp/") #\Newline))

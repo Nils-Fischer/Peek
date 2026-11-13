@@ -245,3 +245,6 @@ benchmark benchmarks
 source-repository head
   type:     git
   location: https://github.com/github/semantic
+
+common warnings
+  ghc-options: -Wall

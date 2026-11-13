@@ -171,3 +171,8 @@ header col1, header col2, header col3
 This,is the first, row
 This, is the second, row
 |===
+
+////
+Multi-line comment block
+////
+NOTE: Inline math stem:[E = mc^2].

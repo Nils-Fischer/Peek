@@ -75,3 +75,9 @@ static String join(List<String> list, String separator) {
 }
 
 assert join(["g", "r", "o", "o", "v", "y"], " ") == "g r o o v y"
+
+@groovy.transform.Canonical
+class Endpoint {
+    String url
+    String host() { url?.tokenize('/')?.getAt(1) ?: '''localhost''' }
+}

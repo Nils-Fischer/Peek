@@ -1091,3 +1091,8 @@ Partial Public Class ClsPPMTest003
 
     End Sub
 End Class
+
+Public Async Function FetchAsync(id As Integer?) As Task(Of String)
+    Dim q = From n In {1, 2, 3} Where n > 1 Select $"Item #{n}: {NameOf(id)}"
+    Return Await Task.FromResult(String.Join(", ", q))
+End Function

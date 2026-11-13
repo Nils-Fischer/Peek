@@ -135,3 +135,8 @@ fragmentShader =
             gl_FragColor = vec4(vcolor, 1.0);
         }
     |]
+
+port outbound : Value -> Cmd msg
+shaderDoc : String
+shaderDoc = """Multi-line
+Elm string"""

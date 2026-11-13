@@ -117,3 +117,9 @@
 shopt -s histappend
 PROMPT_COMMAND='echo -ne "\033]0;${USER} on ${HOSTNAME} at ${PWD}\007" && history -a'
 export PATH=/usr/local/bin:/usr/local/sbin:/usr/xpg4/bin:/usr/sbin:/usr/bin:/usr/sfw/bin:/usr/ccs/bin:/usr/openwin/bin:/opt/mysql/current/bin
+
+if [[ "$TERM" =~ ^(xterm|tmux) ]]; then
+  cat <<'EOF' > /dev/null
+  $(( 1 + 2 )) $'\t'
+EOF
+fi

@@ -204,3 +204,6 @@ if "%MAVEN_BATCH_PAUSE%"=="on" pause
 if "%MAVEN_TERMINATE_CMD%"=="on" exit %ERROR_CODE%
 
 cmd /C exit /B %ERROR_CODE%
+
+@set /a "RETRY_COUNT=(1 + 2) * 3"
+@for /f "tokens=1,2 delims==" %%a in ('set MAVEN_') do @echo %%a=!%%b!

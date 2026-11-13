@@ -16,3 +16,6 @@ package-lock.json
 !urls.log
 /test.mjs
 /test.js
+
+# Ignore build artifacts and escaped hash file
+\#temporary#

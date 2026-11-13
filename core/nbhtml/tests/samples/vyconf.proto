@@ -156,3 +156,9 @@ message Response {
   optional string error = 3;
   optional string warning = 4;
 }
+
+// Service definition
+syntax = "proto2";
+service VyConf {
+  rpc Call (Request) returns (Response) { option deprecated = false; }
+}

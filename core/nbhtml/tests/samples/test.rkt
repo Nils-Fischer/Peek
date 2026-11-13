@@ -54,3 +54,8 @@
   (check > test-shm-fd 0)
   (check-not-false (shm-unlink test-shm-name))
   (check-false (shm-unlink test-shm-name)))
+
+(struct point (x y) #:transparent)
+(define/contract (classify p)
+  (-> point? symbol?)
+  (match p [(point 0 0) 'origin] [_ #rx"^[a-z]+$"]))

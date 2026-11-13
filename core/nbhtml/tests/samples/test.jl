@@ -69,3 +69,10 @@ zeros(5, 5)
 zeros(Int, 4, 5)
 
 [i + j for i in 1:5, j in 1:6]
+
+#= Multi-line #= nested =# comment =#
+struct Point{T<:Real}
+    x::T
+    y::T
+end
+describe(p::Point) = "Point($(p.x), $(p.y)) matches $(r"^[0-9.]+")"

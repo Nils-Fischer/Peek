@@ -96,3 +96,7 @@ object ConcurrentEffectLaws {
       val contextShift = contextShift0
     }
 }
+
+@annotation.tailrec
+final def retry(n: Int, label: String): String =
+  if (n <= 0) s"done: $label (${raw"\d+"})" else retry(n - 1, label)

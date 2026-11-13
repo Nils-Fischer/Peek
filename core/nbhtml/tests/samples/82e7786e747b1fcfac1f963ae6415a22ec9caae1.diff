@@ -351,3 +351,13 @@ index 5eed437e..2b245cfd 100644
              // Determine the type of syntax for highlighting
              let syntax = assets.get_syntax(config.language, input, &config.syntax_mapping);
              Some(HighlightLines::new(syntax, theme))
+
+diff --git a/script.sh b/script.sh
+old mode 100644
+new mode 100755
+--- a/script.sh
++++ b/script.sh
+@@ -1 +1 @@
+-echo old
++echo new
+\ No newline at end of file

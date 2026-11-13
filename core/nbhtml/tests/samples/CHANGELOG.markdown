@@ -29,3 +29,7 @@ All notable changes to this project are documented here. The format follows
 | 1.x     | security fixes only |
 
 [2.1.0]: https://example.com/compare/v2.0.0...v2.1.0
+
+```diff
+-old_flag = true
++new_flag = false

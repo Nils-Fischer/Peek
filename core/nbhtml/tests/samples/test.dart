@@ -131,3 +131,9 @@ Stream<String> report(Spacecraft craft, Iterable<String> objects) async* {
     yield '${craft.name} flies by $object';
   }
 }
+
+class Box<T> {
+  final T value;
+  const Box(this.value);
+  Future<String> describe() async => r'raw:' " ${value.toString()}";
+}

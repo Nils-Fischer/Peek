@@ -155,3 +155,8 @@ close$_}%p;wait until$?;map{/^r/&&<$_>}%p;$_=$d[$q];sleep rand(2)if/\S/;print
 
 ''=~('(?{'.('-)@.)@_*([]@!@/)(@)@-@),@(@@+@)'
 ^'][)@]`}`]()`@.@]@%[`}%[@`@!#@%[').',"})')
+
+my @modes = qw(fast safe);
+my $usage = <<"EOF";
+Modes: @modes
+EOF

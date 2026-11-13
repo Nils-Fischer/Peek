@@ -85,3 +85,9 @@ liquid = { version = "0.21", optional = true }
 [profile.release]
 lto = true
 codegen-units = 1
+
+[limits]
+mask = 0xdead_beef
+ratio = inf
+point = { x = 1, y = 2 }
+raw_multiline = '''no \escapes here'''

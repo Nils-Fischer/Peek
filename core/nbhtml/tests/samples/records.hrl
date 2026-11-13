@@ -17,3 +17,6 @@
 -export_type([session/0]).
 
 -endif.
+
+-define( clamping(X, Min, Max), max(Min, min(Max, X)) ).
+-type session_id() :: binary().

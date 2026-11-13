@@ -83,3 +83,8 @@ fun main() {
 
     require(SomeSingleton::class.simpleName == "SomeSingletonName") { "something does not seem right..." }
 }
+
+@JvmInline
+value class Token(val raw: String)
+suspend inline fun <reified T : Any> parse(body: String): String =
+    """Result for ${T::class.simpleName}: $body""".trimIndent()

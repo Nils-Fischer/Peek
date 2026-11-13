@@ -26,4 +26,8 @@ multi-line string',
         'arrays can have',
         'trailing commas too',
     ],
+    /* multi-line block comment */
+    $valid_id: -Infinity,
+    notANumber: NaN,
+    escaped: 'line1\x20\u00A9',
 }

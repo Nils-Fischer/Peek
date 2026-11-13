@@ -80,3 +80,7 @@ body {
   src: url(example.ttf) format('ttf');
   src: local('Comic Sans MS');
 }
+
+@use 'sass:map';
+$breakpoints: ('sm': 640px, 'lg': 1024px);
+@function bp($name) { @return map.get($breakpoints, $name); }

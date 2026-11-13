@@ -35,3 +35,6 @@ ggplot(mpg, aes(displ, hwy, colour = class)) +
 fit <- lm(hwy ~ displ, data = mpg)
 summary(fit)$coefficients
 ```
+
+```{sql, connection=db}
+SELECT species, COUNT(*) AS n FROM iris GROUP BY species;

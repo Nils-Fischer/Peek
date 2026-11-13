@@ -143,3 +143,7 @@ input Xyz {
 type Mutation {
   createXyz(input: xyz!): Xyz!
 }
+
+"""ISO-8601 timestamp"""
+scalar DateTime
+union SearchResult = Human | Droid | Starship

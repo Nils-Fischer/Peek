@@ -89,3 +89,10 @@ function Set-ZLocation()
 
 Set-Alias -Name z -Value Set-ZLocation
 Export-ModuleMember -Function Set-ZLocation, Get-ZLocation -Alias z
+
+<# .SYNOPSIS Updates location weight #>
+function Update-ZWeight {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]${Path})
+    "Updated: $($Path.ToLower())"
+}

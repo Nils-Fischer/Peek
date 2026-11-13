@@ -471,3 +471,9 @@ to look up any doc strings."
     ))
 
 (provide 'ess-julia)
+
+;;;###autoload
+(defmacro with-julia-temp (var &rest body)
+  (declare (indent 1))
+  `(let ((,var (funcall #'make-temp-file "jl-")))
+     ,@body))

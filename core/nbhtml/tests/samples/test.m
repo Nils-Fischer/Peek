@@ -30,3 +30,7 @@ int main (int argc, const char * argv[]) {
     long distance;
     NSNumber height;
 }
+
+@protocol Runnable <NSObject>
+- (void)runWithCompletion:(void (^)(BOOL ok, NSDictionary *info))block;
+@end

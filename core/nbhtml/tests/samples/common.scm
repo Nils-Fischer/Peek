@@ -86,3 +86,8 @@
   (lambda (x) (post "loop pass, x is:" x))
   (range 0 4))
 
+#| Nested #| block |# comment |#
+(define-syntax swap!
+  (syntax-rules ()
+    ((swap! x y)
+     (let ((tmp x)) (set! x y) (set! y tmp #t #\newline #(1 2))))))

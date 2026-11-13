@@ -100,5 +100,9 @@
 
   // <<<< tsserver >>>>
   // ref - https://github.com/neoclide/coc-tsserver#configuration-options
-  "tsserver.enableJavascript": false
+  "tsserver.enableJavascript": false,
+  /* Multi-line
+     block comment */
+  "coc.preferences.timeout": 1.5e3,
+  "coc.preferences.fallback": null
 }

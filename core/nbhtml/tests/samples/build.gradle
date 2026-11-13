@@ -16,3 +16,8 @@ class GreetingPlugin implements Plugin<Project> {
 class GreetingPluginExtension {
     def String message = 'Hello from GreetingPlugin'
 }
+
+ext { libVersion = '2.4.0' }
+dependencies {
+    implementation "org.example:core:${libVersion}"
+}

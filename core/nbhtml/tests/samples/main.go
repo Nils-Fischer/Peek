@@ -79,3 +79,8 @@ func main() {
 /go/src/encoding/xml/xml.go:72:30: "" result: encoding/xml.StartElement = 56 bytes
 //!-output
 */
+
+type Response[T any] struct {
+	Data T    `json:"data,omitempty"`
+	Raw  string
+}

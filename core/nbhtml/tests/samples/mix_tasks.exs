@@ -29,3 +29,8 @@ defmodule Seeds do
 end
 
 Seeds.run()
+
+@tag :tmp_dir
+test "interpolates path", %{tmp_dir: dir} do
+  assert File.exists?("#{dir}/mix.exs") == false
+end

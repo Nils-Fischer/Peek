@@ -137,3 +137,8 @@ if (project.findProperty("react.internal.useHermesNightly")?.toString()?.toBoole
     }
   }
 }
+
+val ktorVersion by extra("2.3.7")
+tasks.register<Copy>("bundleDocs") {
+    from("docs/$ktorVersion")
+}

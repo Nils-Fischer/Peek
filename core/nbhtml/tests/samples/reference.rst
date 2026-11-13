@@ -318,3 +318,8 @@ blank lines before and after.)
 
         So this block is not "lost",
         despite its indentation.
+
+.. code-block:: python
+
+   def greet(name: str) -> str:
+       return f"Hello, {name}"

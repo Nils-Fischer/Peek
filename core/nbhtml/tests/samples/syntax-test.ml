@@ -81,3 +81,6 @@ class greeter_factory greeting_text = object (self)
 end
 
 let g = new greeter_factory "Hi"
+
+type 'a result = [ `Ok of 'a | `Error of string ] [@@deriving show]
+let raw_regex = {|\d+\.\d+|}

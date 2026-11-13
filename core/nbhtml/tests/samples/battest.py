@@ -98,3 +98,10 @@ while(i > 0):
 
 for x in range(1, 20, 2):
     print(x)
+
+async def handle(event: dict[str, object]) -> str:
+    match event:
+        case {"type": "ping", "id": int( idx )} if (n := idx + 1) > 0:
+            return rf"pong\{n}"
+        case _:
+            return "unknown"

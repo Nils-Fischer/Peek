@@ -54,3 +54,10 @@ let title = 'My Astro Site';
     </main>
 </body>
 </html>
+
+<ul class:list={['nav', { active: true }]}>
+  {['Home', 'Docs'].map((item) => <li set:text={item} />)}
+</ul>
+<style is:global>
+  .nav { display: flex; }
+</style>

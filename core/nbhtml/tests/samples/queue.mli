@@ -21,3 +21,8 @@ val peek_exn : 'a t -> 'a
 val of_list : 'a list -> 'a t
 val to_list : 'a t -> 'a list
 val fold : ('acc -> 'a -> 'acc) -> 'acc -> 'a t -> 'acc
+
+module type COMPARABLE = sig
+  type t
+  val compare : t -> t -> int [@@noalloc]
+end

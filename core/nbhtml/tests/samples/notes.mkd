@@ -31,3 +31,7 @@ def test_upload(clock):
     clock.reset()
     assert upload("a.txt").ok
 ```
+
+> [!NOTE]
+> Loss function:
+> $$\mathcal{L}(y, \hat{y}) = -y\log(\hat{y}) - (1-y)\log(1-\hat{y})$$

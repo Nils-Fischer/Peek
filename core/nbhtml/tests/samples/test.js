@@ -112,3 +112,8 @@ const forecasting = new Forecast([3, 3, 3]);
 	raining.return("stop!");
 	forecasting.destroy();
 })();
+
+export class Vault {
+  #secret = 0x100n;
+  read(override) { return override?.value ?? this.#secret; }
+}

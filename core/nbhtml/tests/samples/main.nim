@@ -39,3 +39,8 @@ proc `+=`(a: var SomeStruct, b: SomeStruct): string =
 echo someFunc()
 echo(someOtherFunc(123))
 discard someFunc()
+
+## Documentation comment
+template withLock*(L: int, body: untyped) {.dirty.} =
+  let rawPath = r"C:\nim\bin"
+  body

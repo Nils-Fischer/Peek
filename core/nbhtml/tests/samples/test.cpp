@@ -77,3 +77,10 @@ int main()
     }
     return 0;
 }
+
+namespace detail {
+template <typename T>
+constexpr T clamp_val(T v, T lo, T hi) noexcept {
+    return v < lo ? lo : (v > hi ? hi : v);
+}
+}

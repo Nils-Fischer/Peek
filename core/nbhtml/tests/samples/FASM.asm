@@ -348,3 +348,10 @@ section '.idata' import data readable writeable
     db 'GlobalMemoryStatus',0
 
 section '.reloc' fixups data readable discardable
+
+macro align16 {
+    align 16
+.pad:
+    mov rax, 0xDEADBEEF
+    movzx ecx, byte [rel .pad + rbx*4]
+}

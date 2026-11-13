@@ -157,3 +157,5 @@ class _SubParsersAction:
 
 # not documented
 class ArgumentTypeError(Exception): ...
+
+type ActionName[T: str] = T | None

@@ -28,3 +28,6 @@ add-zsh-hook preexec _prompt_preexec
 add-zsh-hook precmd _prompt_precmd
 
 PROMPT='%(?.%F{green}.%F{red})❯%f '
+
+setopt PROMPT_SUBST
+RPROMPT='%F{cyan}$(git_prompt_info)%f'

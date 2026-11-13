@@ -58,3 +58,8 @@ body {
 }
 
 </style>
+
+<template>
+  <button v-if="count > 0" :disabled="busy" @click="count++">{{ count }}</button>
+  <slot name="footer" :count="count" />
+</template>

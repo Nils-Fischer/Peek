@@ -26,3 +26,9 @@ mutation AddToCart($bookId: ID!, $quantity: Int! = 1) {
 subscription OrderStatus($orderId: ID!) {
   orderStatusChanged(orderId: $orderId) { status updatedAt }
 }
+
+subscription OnIssueClosed($repo: String = "peek") {
+  issueUpdated(repo: $repo) {
+    ... on Issue { id title }
+  }
+}

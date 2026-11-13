@@ -25,3 +25,8 @@ ax.set_rticks([0.5, 1, 1.5, 2])
 ax.grid(True)
 plt.show()
 ```
+
+::: {.callout-note}
+Inline math $\alpha + \beta$ and display:
+$$\int_0^1 x^2\,dx = \frac{1}{3}$$
+:::

@@ -383,3 +383,9 @@ install: all
 
 uninstall:
 	rm -f $(INSTALL_BIN)/{$(REDIS_SERVER_NAME),$(REDIS_BENCHMARK_NAME),$(REDIS_CLI_NAME),$(REDIS_CHECK_RDB_NAME),$(REDIS_CHECK_AOF_NAME),$(REDIS_SENTINEL_NAME)}
+
+define RUN_CC
+	$(CC) $(CFLAGS) -c $< -o $@
+endef
+%.o: %.c
+	$(call RUN_CC)

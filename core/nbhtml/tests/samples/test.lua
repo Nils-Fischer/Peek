@@ -32,3 +32,9 @@ print(a)
 local b = join({ "l", "u", "a" }, ",")
 
 print(b)
+
+--[[ Multi-line
+     block comment ]]
+local shader = [==[
+  void main() { gl_FragColor = vec4(1.0); }
+]==]

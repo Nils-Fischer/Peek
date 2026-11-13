@@ -53,3 +53,6 @@ private:
 };
 
 }  // namespace util
+
+template <typename T>
+concept TrivialItem = std::is_trivially_copyable_v<T>;

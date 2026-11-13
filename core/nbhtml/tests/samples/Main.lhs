@@ -44,4 +44,11 @@ main :: IO ()
 main = getArgs >>= mapM_ output
 \end{code}
 
+Bird-style code block:
+
+> {-# LANGUAGE OverloadedStrings #-}
+> helper :: Maybe Int -> Int
+> helper Nothing  = 0
+> helper (Just x) = x {- inline block comment -}
+
 \end{document}

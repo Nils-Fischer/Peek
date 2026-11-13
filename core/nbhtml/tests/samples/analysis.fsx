@@ -26,3 +26,8 @@ for s in summarize data.Rows do
 match Seq.isEmpty data.Rows with
 | true -> eprintfn "no rows"; exit 1
 | false -> ()
+
+(* Nested (* block *) comment *)
+[<Measure>] type ms
+type Result<'T> = Ok of 'T | Error of string
+let compute (x: float<ms>) = $"Elapsed: {x}"

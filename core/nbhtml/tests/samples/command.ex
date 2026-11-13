@@ -29,3 +29,7 @@ defmodule Charlex.Command do
     end
   end
 end
+
+def format(%URI{host: host}) when is_binary(host) do
+  host |> String.downcase() |> String.replace(~r/[^a-z0-9.-]/, "") |> then(&"host:#{&1}")
+end

@@ -30,3 +30,7 @@ module.exports = { serve };
 if (require.main === module) {
   http.createServer(serve).listen(8080, () => console.log(`Serving ${ROOT} on :8080`));
 }
+
+async function route({ url = '/' }) {
+  if (/^\/healthz?$/.test(url)) return { ok: true };
+}

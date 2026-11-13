@@ -42,3 +42,7 @@
 
 (defonce root (rdom/create-root (js/document.getElementById "app")))
 (defn ^:export init [] (rdom/render root [app]))
+
+;; Log state transition via JS interop
+(defn log-state! [label]
+  (js/console.debug label #js {:count (count @todos) :pattern #"^todo-\d+$"}))
