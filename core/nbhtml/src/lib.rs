@@ -130,8 +130,12 @@ pub fn render_file(name: &str, bytes: &[u8], opts: &Options) -> Result<Rendered,
     let mut math = false;
     let (layout, mut body) = match ext.as_str() {
         "md" | "markdown" | "mdown" | "mkd" | "mdx" | "rmd" | "qmd" => {
-            let html = markdown::to_html(&text, &mut math, opts.remote_images, &mut |_| None);
-            ("nb", format!(r#"<div class="md">{html}</div>"#))
+            let (front, text) = match markdown::front_matter(&text) {
+                Some((lang, front, rest)) => (highlight::code_block(front, lang), rest),
+                None => (String::new(), text.as_str()),
+            };
+            let html = markdown::to_html(text, &mut math, opts.remote_images, &mut |_| None);
+            ("nb", format!(r#"<div class="md">{front}{html}</div>"#))
         }
         _ => ("code", highlight::file_block(&text, name)),
     };

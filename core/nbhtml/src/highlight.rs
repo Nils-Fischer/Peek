@@ -30,6 +30,7 @@ const RULES: &[(&str, &str)] = &[
     ("keyword.operator", ""),
     ("keyword.operator.logical", "k"),
     ("keyword.operator.word", "k"),
+    ("keyword.operator.module", "k"), // JavaScript `import`, `from`
     ("entity.name.function", "f"),
     ("variable.function", "f"),
     ("support.function", "f"),
@@ -41,7 +42,11 @@ const RULES: &[(&str, &str)] = &[
     ("variable.parameter", "v"),
     ("variable.language", "v"),
     ("entity.name.tag", "g"),
+    ("entity.name.table", "t"), // TOML `[table]`
     ("markup.heading", "h"),
+    ("meta.diff.header", "h"),
+    ("meta.diff.range", "f"),
+    ("meta.toc-list.line-number.diff", "f"),
     ("markup.inserted", "i"),
     ("markup.deleted", "d"),
     ("invalid", ""),
@@ -100,22 +105,43 @@ pub fn file_block(code: &str, name: &str) -> String {
     if code.split('\n').any(|line| line.len() > LONG_LINE) {
         return pre(None, code);
     }
-    let ext = name.rsplit_once('.').map_or(name, |(_, e)| e);
+    let ext = name.rsplit_once('.').map_or(name, |(_, e)| e).to_ascii_lowercase();
     // Extensions without a grammar of their own: the closest one.
-    let ext = match ext.to_ascii_lowercase().as_str() {
+    let ext = match ext.as_str() {
         "geojson" | "jsonc" | "json5" => "json",
-        "csh" | "tcsh" => "bash",
+        "csh" | "tcsh" | "ksh" => "bash",
         "astro" => "html",
         "vb" | "vbs" => "asa", // ASP's grammar is VBScript
-        _ => ext,
+        "containerfile" => "dockerfile",
+        _ => &ext,
     };
     let first = code.lines().next().unwrap_or("");
     type Find<'a> = &'a dyn Fn(&'static SyntaxSet) -> Option<&'static SyntaxReference>;
     let in_sets = |find: Find| [&*SYNTAXES, &*EXTRA].into_iter().find_map(|ss| find(ss).map(|s| (s, ss)));
-    let found = in_sets(&|ss| ss.find_syntax_by_extension(ext))
+    let found = preferred(ext, name)
+        .and_then(|grammar| in_sets(&|ss| ss.find_syntax_by_name(grammar)))
+        .or_else(|| in_sets(&|ss| ss.find_syntax_by_extension(ext)))
         .or_else(|| in_sets(&|ss| ss.find_syntax_by_extension(name)))
         .or_else(|| in_sets(&|ss| ss.find_syntax_by_first_line(first)));
     pre(found.and_then(|(syntax, ss)| highlight(code, syntax, ss, false)), code)
+}
+
+/// Grammar names for files that the extension search gets wrong. For an
+/// extension that several grammars claim, syntect picks the last one: `.h`
+/// is Objective-C. Some extensions belong to a different language in the
+/// first set (`.s`: R, `.sass`: Haml, `.fish`: bash) than in the second.
+fn preferred(ext: &str, name: &str) -> Option<&'static str> {
+    match name.to_ascii_lowercase().as_str() {
+        "httpd.conf" | "apache.conf" | "apache2.conf" => return Some("Apache Conf"),
+        _ => {}
+    }
+    Some(match ext {
+        "h" => "C++", // also highlights C; C does not highlight C++ classes
+        "s" => "ARM Assembly",
+        "sass" => "Sass",
+        "fish" => "Fish",
+        _ => return None,
+    })
 }
 
 fn pre(body: Option<String>, code: &str) -> String {

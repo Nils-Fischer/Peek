@@ -95,6 +95,31 @@ pub fn to_html(
     out
 }
 
+/// Front matter at the start of a Markdown file (Jekyll, Quarto, R
+/// Markdown, MDX): YAML between `---` lines or TOML between `+++` lines.
+/// Returns the grammar token, the front matter with its delimiters, and the
+/// rest of the file.
+pub fn front_matter(src: &str) -> Option<(&'static str, &str, &str)> {
+    let (lang, fence) = match src.get(..3)? {
+        "---" => ("yaml", "---"),
+        "+++" => ("toml", "+++"),
+        _ => return None,
+    };
+    let first = src.find('\n')?;
+    if src[..first].trim_end() != fence {
+        return None;
+    }
+    let mut pos = first + 1;
+    for line in src[pos..].split_inclusive('\n') {
+        pos += line.len();
+        let line = line.trim_end();
+        if line == fence || (lang == "yaml" && line == "...") {
+            return Some((lang, &src[..pos], &src[pos..]));
+        }
+    }
+    None
+}
+
 fn is_remote(url: &str) -> bool {
     let lower = url.trim_start().to_ascii_lowercase();
     lower.starts_with("http:") || lower.starts_with("https:") || lower.starts_with("//")

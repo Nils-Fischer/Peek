@@ -15,11 +15,13 @@ const SYSTEM_EXTENSIONS: &[&str] = &[
     "s", "mk", "ipynb",
 ];
 
-/// Every file in the folder except the notes about it.
+/// Every file in the folder except the notes about it (the licenses of
+/// the files taken from other projects).
 fn all_samples() -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = std::fs::read_dir(SAMPLES)
         .expect("samples folder")
         .map(|entry| entry.expect("entry").path())
+        .filter(|path| !path.file_name().unwrap().to_string_lossy().starts_with("LICENSE"))
         .collect();
     out.sort();
     out
