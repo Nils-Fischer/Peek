@@ -7,16 +7,64 @@ extension UTType {
     public static let ipynb = UTType(importedAs: "org.jupyter.ipynb", conformingTo: .json)
 }
 
-/// A rendered file: HTML, and the output images it links under
-/// `PeekWeb.imageBase`. Show it with `PeekWebController.load(_:)`.
-public struct RenderedNotebook: Sendable {
-    public let html: String
-    let images: [String: Image]
+/// A rendered file, in parts: the first part (the document's head and its
+/// first screen) is done; `next()` renders the others, in order. Joined, the
+/// parts are one HTML document. Show it with `PeekWebController.load(_:)`;
+/// it can be shown once.
+public final class RenderedDocument: @unchecked Sendable {
+    let first: Part
+    private let stream: OpaquePointer
+    /// `peek_stream_next` calls must not overlap.
+    private let lock = NSLock()
+
+    struct Part: Sendable {
+        let html: Data
+        /// Output images that this part links under `PeekWeb.imageBase`.
+        let images: [String: Image]
+    }
 
     struct Image: Sendable {
         let mime: String
         let data: Data
     }
+
+    fileprivate init(stream: OpaquePointer) throws {
+        self.stream = stream
+        guard let first = try Self.next(stream) else {
+            peek_stream_free(stream)
+            throw PeekRenderer.Failure(message: "The renderer returned no output.")
+        }
+        self.first = first
+    }
+
+    deinit { peek_stream_free(stream) }
+
+    /// The next part, or `nil` after the last. Blocks while it renders
+    /// (CPU-bound, on all cores): call it off the main actor.
+    func next() throws -> Part? {
+        try lock.withLock { try Self.next(stream) }
+    }
+
+    private static func next(_ stream: OpaquePointer) throws -> Part? {
+        let result = peek_stream_next(stream)
+        defer { peek_free_result(result) }
+        if let error = result.error {
+            throw PeekRenderer.Failure(message: String(cString: error))
+        }
+        guard let html = result.html else { return nil }
+        return Part(html: Data(bytes: html, count: strlen(html)), images: images(result))
+    }
+}
+
+private func images(_ result: PeekRenderResult) -> [String: RenderedDocument.Image] {
+    var images: [String: RenderedDocument.Image] = [:]
+    if let list = result.images {
+        for image in UnsafeBufferPointer(start: list, count: result.image_count) {
+            let bytes = image.data.map { Data(bytes: $0, count: image.len) } ?? Data()
+            images[String(cString: image.path)] = .init(mime: String(cString: image.mime), data: bytes)
+        }
+    }
+    return images
 }
 
 public enum PeekRenderer {
@@ -25,28 +73,33 @@ public enum PeekRenderer {
         public var errorDescription: String? { message }
     }
 
-    /// File contents → document for `PeekWebController`. `name`, the file
-    /// name, picks the renderer (notebook, Markdown, code or text) and is
-    /// the title. Notebook output images come
+    /// File contents → document for `PeekWebController`, with its first part
+    /// rendered. `name`, the file name, picks the renderer (notebook,
+    /// Markdown, code or text) and is the title. Notebook output images come
     /// apart as bytes: WebKit loads them about twice as fast as base64 in
     /// the HTML. Thread-safe and CPU-bound: call it off the main actor.
     /// `remoteImages`: let https images load. Keep it off in Quick Look.
-    public static func render(_ data: Data, name: String?, remoteImages: Bool = false) throws -> RenderedNotebook {
-        try render(data, name: name, imageBase: PeekWeb.imageBase, remoteImages: remoteImages)
+    public static func render(_ data: Data, name: String?, remoteImages: Bool = false) throws -> RenderedDocument {
+        let start = data.withUnsafeBytes { raw in
+            peek_stream_new(
+                raw.bindMemory(to: UInt8.self).baseAddress, raw.count, name, PeekWeb.assetBase, PeekWeb.imageBase,
+                remoteImages)
+        }
+        if let error = start.error {
+            defer { peek_free_string(error) }
+            throw Failure(message: String(cString: error))
+        }
+        guard let stream = start.stream else {
+            throw Failure(message: "The renderer returned no output.")
+        }
+        return try RenderedDocument(stream: stream)
     }
 
-    /// One self-contained HTML document, images embedded.
+    /// One self-contained HTML document, images embedded, all at once.
     public static func notebookHTML(_ data: Data, name: String?, remoteImages: Bool = false) throws -> String {
-        try render(data, name: name, imageBase: nil, remoteImages: remoteImages).html
-    }
-
-    private static func render(
-        _ data: Data, name: String?, imageBase: String?, remoteImages: Bool
-    ) throws -> RenderedNotebook {
         let result = data.withUnsafeBytes { raw in
             peek_render_file(
-                raw.bindMemory(to: UInt8.self).baseAddress, raw.count, name, PeekWeb.assetBase, imageBase,
-                remoteImages)
+                raw.bindMemory(to: UInt8.self).baseAddress, raw.count, name, PeekWeb.assetBase, nil, remoteImages)
         }
         defer { peek_free_result(result) }
         if let error = result.error {
@@ -55,13 +108,6 @@ public enum PeekRenderer {
         guard let html = result.html else {
             throw Failure(message: "The renderer returned no output.")
         }
-        var images: [String: RenderedNotebook.Image] = [:]
-        if let list = result.images {
-            for image in UnsafeBufferPointer(start: list, count: result.image_count) {
-                let bytes = image.data.map { Data(bytes: $0, count: image.len) } ?? Data()
-                images[String(cString: image.path)] = .init(mime: String(cString: image.mime), data: bytes)
-            }
-        }
-        return RenderedNotebook(html: String(cString: html), images: images)
+        return String(cString: html)
     }
 }

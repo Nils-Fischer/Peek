@@ -12,15 +12,23 @@ enum PeekWeb {
     /// notebooks often link their own images from a folder of that name.
     static let assetBase = "peek://local/_peek/"
     static let assetPrefix = "/_peek/"
-    /// Output images, served from memory (`RenderedNotebook.images`).
+    /// Output images, served from memory (`RenderedDocument.Part.images`).
     static let imageBase = "peek://local/_img/"
     static let imagePrefix = "/_img/"
     static let documentURL = URL(string: "peek://local/index.html")!
+    /// Script message handler; the page posts "shown" once its first part is in.
+    static let messageHandler = "peek"
 }
 
 /// A WKWebView that shows one rendered document. The document and the bundled
 /// web assets are served from memory through the `peek://` scheme, so it
 /// works the same in the app and in sandboxed Quick Look extensions.
+///
+/// The document comes in parts (`RenderedDocument`): the answer to the page
+/// request starts with the first part, and each later part is added to the
+/// same answer as soon as it is rendered. WebKit parses and shows HTML as it
+/// arrives, so no script is needed to add the parts, and the page's CSP and
+/// nonce stay as they are.
 @MainActor
 public final class PeekWebController: NSObject {
     public let webView: WKWebView
@@ -31,13 +39,20 @@ public final class PeekWebController: NSObject {
     private var pendingLoad: (id: Int, navigation: WKNavigation?, continuation: CheckedContinuation<Void, Never>)?
     private var loadCount = 0
     private var loadingObservation: NSKeyValueObservation?
+    /// Navigation of the last document, until all of it is in the page.
+    private var loading: WKNavigation?
+    private var complete = true
+    private var completeWaiters: [CheckedContinuation<Void, Never>] = []
 
     public override init() {
         let config = WKWebViewConfiguration()
         config.setURLSchemeHandler(handler, forURLScheme: PeekWeb.scheme)
         config.websiteDataStore = .nonPersistent()
+        let messages = MessageProxy()
+        config.userContentController.add(messages, name: PeekWeb.messageHandler)
         webView = WKWebView(frame: .zero, configuration: config)
         super.init()
+        messages.controller = self
         webView.navigationDelegate = self
         #if os(macOS)
         webView.allowsMagnification = true
@@ -49,6 +64,7 @@ public final class PeekWebController: NSObject {
             Task { @MainActor in
                 guard let self, !self.webView.isLoading else { return }
                 self.finishPendingLoad()
+                self.finishComplete()
             }
         }
     }
@@ -56,7 +72,7 @@ public final class PeekWebController: NSObject {
     /// Folder that relative image links in the notebook (such as
     /// `figs/plot.png`) resolve against. `nil`: they show a placeholder. Only
     /// images are served from it. The caller must hold access to it (a
-    /// security-scoped URL in a sandbox).
+    /// security-scoped URL in a sandbox). Set it before `load(_:)`.
     public var resourceFolder: URL? {
         get { handler.resourceFolder }
         set { handler.resourceFolder = newValue.map(SchemeHandler.canonical) }
@@ -78,15 +94,9 @@ public final class PeekWebController: NSObject {
         set { handler.onMissing = newValue }
     }
 
-    /// Load the current document again, for example after `resourceFolder` changed.
-    public func reload() {
-        guard handler.document != nil else { return }
-        loadDocument()
-    }
-
     /// Start the page load before the document exists. WebKit then starts its
     /// web content process (about 100 ms) while the caller renders. The
-    /// document request waits in the scheme handler until `load(html:)`.
+    /// document request waits in the scheme handler until `load(_:)`.
     /// This call blocks for about 30 ms, so start the render before it.
     /// It does nothing once a load has started.
     public func prepare() {
@@ -95,30 +105,24 @@ public final class PeekWebController: NSObject {
         prepared = loadDocument()
     }
 
-    /// Show a rendered notebook and return once it has loaded (avoids a blank
-    /// flash in Quick Look). Also returns when the load fails, is replaced,
-    /// or the task is cancelled.
-    public func load(_ notebook: RenderedNotebook) async {
-        await load(html: notebook.html, images: notebook.images)
-    }
-
-    /// Show an HTML document that embeds its images; see `load(_:)`.
-    public func load(html: String) async {
-        await load(html: html, images: [:])
-    }
-
-    private func load(html: String, images: [String: RenderedNotebook.Image]) async {
+    /// Show a rendered document and return once its first part is in the
+    /// page (avoids a blank flash in Quick Look). The other parts follow
+    /// while it shows; `loaded()` waits for them. Also returns when the load
+    /// fails, is replaced, or the task is cancelled.
+    public func load(_ document: RenderedDocument) async {
         started = true
         loadCount += 1
         let id = loadCount
         await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
                 finishPendingLoad()
-                handler.images = images
-                handler.document = Data(html.utf8)
+                finishComplete()
+                handler.show(document)
                 let navigation = prepared ?? loadDocument()
                 prepared = nil
                 pendingLoad = (id, navigation, continuation)
+                loading = navigation
+                complete = false
             }
         } onCancel: {
             // Runs later; by then a newer load may wait, which must keep waiting.
@@ -126,10 +130,20 @@ public final class PeekWebController: NSObject {
         }
     }
 
-    /// Resume the waiting `load(html:)` only for its own navigation.
+    /// Return once all parts of the last document are in the page, or its
+    /// load failed or was replaced.
+    public func loaded() async {
+        guard !complete else { return }
+        await withCheckedContinuation { completeWaiters.append($0) }
+    }
+
+    /// Resume the waiting `load(_:)` only for its own navigation.
     private func finish(_ navigation: WKNavigation?) {
         if navigation === prepared {
             prepared = nil // failed before the document came; the next load starts again
+        }
+        if loading == nil || loading === navigation {
+            finishComplete()
         }
         guard let pending = pendingLoad, pending.navigation == nil || pending.navigation === navigation
         else { return }
@@ -140,6 +154,46 @@ public final class PeekWebController: NSObject {
         pendingLoad?.continuation.resume()
         pendingLoad = nil
     }
+
+    private func finishComplete() {
+        complete = true
+        loading = nil
+        let waiters = completeWaiters
+        completeWaiters = []
+        for waiter in waiters { waiter.resume() }
+    }
+
+    /// Longest wait from "parsed" to "shown". A view that is not on screen
+    /// may get no rendering updates, so "shown" may not come before it is.
+    private static let paintWait = Duration.milliseconds(100)
+
+    /// From the page's own script (nonce'd): "parsed" when its first part is
+    /// in, "shown" after the next rendering update, when it is painted.
+    fileprivate func pageSaid(_ message: String) {
+        switch message {
+        case "shown":
+            finishPendingLoad()
+        case "parsed":
+            guard let id = pendingLoad?.id else { return }
+            Task {
+                try? await Task.sleep(for: Self.paintWait)
+                if pendingLoad?.id == id { finishPendingLoad() }
+            }
+        default:
+            break
+        }
+    }
+}
+
+/// Holds the controller weakly: the content controller keeps its handlers.
+@MainActor
+private final class MessageProxy: NSObject, WKScriptMessageHandler {
+    weak var controller: PeekWebController?
+
+    func userContentController(_ content: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard message.frameInfo.isMainFrame, let body = message.body as? String else { return }
+        controller?.pageSaid(body)
+    }
 }
 
 extension PeekWebController: WKNavigationDelegate {
@@ -149,11 +203,15 @@ extension PeekWebController: WKNavigationDelegate {
         if let pending = pendingLoad, let ours = pending.navigation, ours !== navigation {
             finishPendingLoad()
         }
+        if let ours = loading, ours !== navigation {
+            finishComplete()
+        }
     }
 
     public func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         prepared = nil
         finishPendingLoad()
+        finishComplete()
     }
 
     public func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -202,45 +260,122 @@ extension PeekWebController: WKNavigationDelegate {
 
 @MainActor
 private final class SchemeHandler: NSObject, WKURLSchemeHandler {
-    /// `nil` until rendered; document requests wait for it.
-    var document: Data? {
-        didSet { if let document { answerWaiting(with: document) } }
-    }
     var resourceFolder: URL?
     var onMissing: (() -> Void)?
-    var images: [String: RenderedNotebook.Image] = [:]
+    /// Output images of the parts so far.
+    private var images: [String: RenderedDocument.Image] = [:]
+    /// Document requests that came before any document (`prepare()`).
     private var waiting: [any WKURLSchemeTask] = []
+    /// The request that gets the current document; parts go straight to it.
+    private var documentTask: (any WKURLSchemeTask)?
+    /// Parts that came before the request did.
+    private var buffered: [Data] = []
+    private var hasDocument = false
+    /// The document went to a request; parts are not kept, so it cannot go
+    /// to a second one.
+    private var served = false
+    private var ended = false
+    /// Renders the parts after the first, in order.
+    private var feed: Task<Void, Never>?
+    /// Counts documents, so that a feed for an older one stops.
+    private var generation = 0
     private var cache: [String: Data] = [:]
     private let webRoot = Bundle.module.url(forResource: "Web", withExtension: nil)!
         .standardizedFileURL
+
+    /// Serve `document` to the next document request (or to the one that
+    /// waits), and render its other parts in the background.
+    func show(_ document: RenderedDocument) {
+        stopFeed()
+        documentTask?.didFinish()
+        documentTask = nil
+        images = document.first.images
+        buffered = [document.first.html]
+        (hasDocument, served, ended) = (true, false, false)
+        if !waiting.isEmpty {
+            begin(waiting.removeFirst())
+        }
+        let generation = generation
+        feed = Task.detached(priority: .userInitiated) { [weak self] in
+            do {
+                while !Task.isCancelled, let part = try document.next() {
+                    guard let self, await self.append(part, generation) else { return }
+                }
+            } catch {
+                // The parts so far stay; the document ends here.
+            }
+            await self?.end(generation)
+        }
+    }
+
+    private func stopFeed() {
+        feed?.cancel()
+        feed = nil
+        generation += 1
+    }
+
+    private func append(_ part: RenderedDocument.Part, _ generation: Int) -> Bool {
+        guard generation == self.generation else { return false }
+        images.merge(part.images) { _, new in new }
+        if let documentTask {
+            documentTask.didReceive(part.html)
+        } else {
+            buffered.append(part.html)
+        }
+        return true
+    }
+
+    private func end(_ generation: Int) {
+        guard generation == self.generation else { return }
+        ended = true
+        feed = nil
+        documentTask?.didFinish()
+        documentTask = nil
+    }
+
+    private func begin(_ task: any WKURLSchemeTask) {
+        guard let url = task.request.url else { return }
+        served = true
+        task.didReceive(
+            URLResponse(url: url, mimeType: "text/html", expectedContentLength: -1, textEncodingName: "utf-8"))
+        for data in buffered { task.didReceive(data) }
+        buffered = []
+        if ended {
+            task.didFinish()
+        } else {
+            documentTask = task
+        }
+    }
 
     func webView(_ webView: WKWebView, start task: any WKURLSchemeTask) {
         guard let url = task.request.url else { return }
         let path = url.path
         if path == PeekWeb.documentURL.path {
-            if let document {
-                respond(task, url: url, data: document, mime: "text/html", encoding: "utf-8")
-            } else {
+            if !hasDocument {
                 waiting.append(task)
+            } else if !served {
+                begin(task)
+            } else {
+                task.didFailWithError(URLError(.resourceUnavailable))
             }
         } else if path.hasPrefix(PeekWeb.imagePrefix) {
             if let image = images[String(path.dropFirst(PeekWeb.imagePrefix.count))] {
-                respond(task, url: url, data: image.data, mime: image.mime, encoding: nil)
+                respond(task, url: url, data: image.data, mime: image.mime)
             } else {
                 task.didFailWithError(URLError(.fileDoesNotExist))
             }
         } else if path.hasPrefix(PeekWeb.assetPrefix) {
             if let data = asset(String(path.dropFirst(PeekWeb.assetPrefix.count))) {
-                respond(task, url: url, data: data, mime: mime(path), encoding: nil)
+                respond(task, url: url, data: data, mime: mime(path))
             } else {
                 task.didFailWithError(URLError(.fileDoesNotExist))
             }
         } else if let data = besideNotebook(path) {
-            respond(task, url: url, data: data, mime: mime(path), encoding: nil)
+            respond(task, url: url, data: data, mime: mime(path))
         } else {
             onMissing?()
             if Self.isImage(path), let placeholder = asset("missing-image.svg") {
-                respond(task, url: url, data: placeholder, mime: "image/svg+xml", encoding: nil)
+                respond(task, url: url, data: placeholder, mime: "image/svg+xml")
             } else {
                 task.didFailWithError(URLError(.fileDoesNotExist))
             }
@@ -271,17 +406,13 @@ private final class SchemeHandler: NSObject, WKURLSchemeHandler {
         return UTType(filenameExtension: ext)?.preferredMIMEType ?? "application/octet-stream"
     }
 
-    /// A stopped task must get no more calls.
+    /// A stopped task must get no more calls. When it is the document's,
+    /// the other parts are not needed.
     func webView(_ webView: WKWebView, stop task: any WKURLSchemeTask) {
         waiting.removeAll { $0 === task }
-    }
-
-    private func answerWaiting(with document: Data) {
-        let tasks = waiting
-        waiting = []
-        for task in tasks {
-            guard let url = task.request.url else { continue }
-            respond(task, url: url, data: document, mime: "text/html", encoding: "utf-8")
+        if task === documentTask {
+            documentTask = nil
+            stopFeed()
         }
     }
 
@@ -295,12 +426,9 @@ private final class SchemeHandler: NSObject, WKURLSchemeHandler {
         return data
     }
 
-    private func respond(
-        _ task: any WKURLSchemeTask, url: URL, data: Data, mime: String, encoding: String?
-    ) {
+    private func respond(_ task: any WKURLSchemeTask, url: URL, data: Data, mime: String) {
         task.didReceive(
-            URLResponse(url: url, mimeType: mime, expectedContentLength: data.count,
-                        textEncodingName: encoding))
+            URLResponse(url: url, mimeType: mime, expectedContentLength: data.count, textEncodingName: nil))
         task.didReceive(data)
         task.didFinish()
     }

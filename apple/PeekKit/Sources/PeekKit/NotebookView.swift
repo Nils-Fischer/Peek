@@ -8,7 +8,7 @@ public struct NotebookView: View {
     let data: Data
     let name: String?
     let fileURL: URL?
-    @State private var notebook: RenderedNotebook?
+    @State private var notebook: RenderedDocument?
     @State private var failure: String?
     /// Allowed folder that holds the notebook, with access started.
     @State private var folder: URL?
@@ -38,9 +38,11 @@ public struct NotebookView: View {
                 .safeAreaInset(edge: .top) { if needsFolder { folderBar } }
             }
         }
-        .task(id: data) {
+        // A document streams its parts once and keeps none, so a new folder
+        // (its images now allowed) renders again. Until then the old one shows.
+        .task(id: Source(data: data, folder: folder)) {
             let (data, name) = (data, name)
-            (notebook, failure) = (nil, nil)
+            failure = nil
             let result = await Task.detached(priority: .userInitiated) {
                 Result { try PeekRenderer.render(data, name: name, remoteImages: true) }
             }.value
@@ -92,13 +94,18 @@ public struct NotebookView: View {
         folder = new
         if new != nil { needsFolder = false }
     }
+
+    private struct Source: Equatable {
+        let data: Data
+        let folder: URL?
+    }
 }
 
 /// Loads each new document once; SwiftUI calls update for unrelated changes too.
 @MainActor
 private final class HTMLCoordinator {
     let web = PeekWebController()
-    private var shown: String?
+    private var shown: RenderedDocument?
 
     /// Deferred, so that the render in `.task` usually starts first:
     /// `PeekWebController.prepare()` blocks the main thread for about 30 ms.
@@ -106,21 +113,22 @@ private final class HTMLCoordinator {
         Task { web.prepare() }
     }
 
-    func update(notebook: RenderedNotebook?, folder: URL?, onMissing: @escaping () -> Void) {
+    /// A new folder comes with a new document (see `NotebookView`), so it is
+    /// set before that document loads.
+    func update(notebook: RenderedDocument?, folder: URL?, onMissing: @escaping () -> Void) {
         web.onMissingResource = onMissing
         if web.resourceFolder != folder?.standardizedFileURL {
             web.resourceFolder = folder
-            if shown != nil { web.reload() }
         }
-        guard let notebook, notebook.html != shown else { return }
-        shown = notebook.html
+        guard let notebook, notebook !== shown else { return }
+        shown = notebook
         Task { await web.load(notebook) }
     }
 }
 
 #if os(macOS)
 private struct HTMLView: NSViewRepresentable {
-    let notebook: RenderedNotebook?
+    let notebook: RenderedDocument?
     let folder: URL?
     let onMissing: () -> Void
     func makeCoordinator() -> HTMLCoordinator { HTMLCoordinator() }
@@ -134,7 +142,7 @@ private struct HTMLView: NSViewRepresentable {
 }
 #else
 private struct HTMLView: UIViewRepresentable {
-    let notebook: RenderedNotebook?
+    let notebook: RenderedDocument?
     let folder: URL?
     let onMissing: () -> Void
     func makeCoordinator() -> HTMLCoordinator { HTMLCoordinator() }
