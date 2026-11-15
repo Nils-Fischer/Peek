@@ -206,9 +206,13 @@ const SHOWN_JS: &str = "(m => { m?.postMessage(\"parsed\"); \
 requestAnimationFrame(() => setTimeout(() => m?.postMessage(\"shown\"))) \
 })(window.webkit?.messageHandlers?.peek)";
 
-/// Rows of code that the first part of a text file holds at least: more
-/// than a screen (48 rows at Quick Look's 1000 px).
+/// The first part of a text file takes more blocks until it has this many
+/// rows (a screen is 48 rows at Quick Look's 1000 px) or `FIRST_HTML`
+/// bytes. A full first block (16 KB of text) passes the byte budget, so the
+/// first part does not wait for a wave; one cut short by a long line takes
+/// that line's blocks, which cost little.
 const FIRST_ROWS: usize = 60;
+const FIRST_HTML: usize = 16 << 10;
 /// Height of a row of code in a file, in px (`main.code pre.hl`: 13px × 1.6).
 const ROW_PX: f64 = 20.8;
 
@@ -266,7 +270,7 @@ impl Iterator for Stream {
         let (mut images, mut math) = (Vec::new(), false);
         let more = match &mut self.body {
             Body::Text(text) => {
-                let mut rows = 0;
+                let (mut rows, mut bytes) = (0, 0);
                 while let Some(block) = text.next() {
                     // Off-screen parts skip layout; the height is exact
                     // for code, an estimate for wrapped text.
@@ -282,7 +286,8 @@ impl Iterator for Stream {
                         block.html
                     );
                     rows += block.rows;
-                    if !first || rows >= FIRST_ROWS {
+                    bytes += block.html.len();
+                    if !first || rows >= FIRST_ROWS || bytes >= FIRST_HTML {
                         break;
                     }
                 }
