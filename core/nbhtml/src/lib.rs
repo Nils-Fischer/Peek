@@ -309,6 +309,9 @@ impl Iterator for Stream {
         }
         if !more {
             self.ended = true;
+            // The text or notebook is no longer needed; the host may keep
+            // the stream as long as the page shows.
+            self.body = Body::Whole(None);
             html.push_str(&self.tail());
         }
         Some(Part { html, images })
@@ -357,6 +360,8 @@ impl Cells {
                 (html, found)
             })
             .collect();
+        // Rendered cells are not needed again; drop their sources and outputs.
+        self.nb.cells[start..end].fill_with(|| Cell::Unknown);
         out.reserve(rendered.iter().map(|(h, _)| h.len()).sum());
         for (html, found) in rendered {
             out.push_str(&html);
