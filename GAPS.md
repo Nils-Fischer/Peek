@@ -67,12 +67,20 @@ pipeline, KaTeX, the web view). What is missing is a way in for each format.
   WebKit, highlighted code takes about 60 MB of memory per MB, plain text about 3 MB. A line
   over 20,000 bytes is plain and wraps; only that line, the others keep their colours. The
   parser still goes over it, after its text is out (`e5e1043`), up to 256 KB (about 0.4 s);
-  after a longer line the colours can be wrong, as the parser sees an empty line instead.
+  IPython magic lines count as empty lines (`a8ddc4c`). **Limit (decided):** a line over
+  256 KB is not parsed; colours go on from the state before it, so the lines after it can
+  have wrong colours (for example when a string or comment goes on past it).
   Markdown over 4 MB shows as highlighted source.
 - [x] **Review round 1** (fixes `d3b2a07`, `e5e1043`, `44b9790`, `e7bfea4`, `1bd25d8`,
   `3c8cc67`): long lines escaped one block at a time; long lines parsed; colours stop at the
   limit, not after a wave; the first part has a byte budget; the text and cells are freed
   after use; page messages carry a document token.
+- [x] **Review round 2** (`b7fbc2d`, `a8ddc4c`): the colour limit is checked before long
+  lines, so a run of long lines no longer keeps the parser busy (4 MB line + 12 × 80 KB
+  lines: 1.3 s → 13 ms); long IPython magic lines parse as in `run`.
+- [ ] **Grammar from a huge first line (S).** With no grammar for the extension, the first
+  line is matched against every grammar's first-line pattern: 240 ms for a 4 MB first line.
+  Match only its first few KB.
 - [x] **Incremental rendering** (`e40b082`, `880167c`, `95743ad`). The first part (120 lines)
   renders at once; Quick Look shows it as soon as it is painted; the rest is highlighted in
   waves and streams into the same page request through the `peek://` scheme handler. Colours
