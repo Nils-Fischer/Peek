@@ -62,13 +62,46 @@ pipeline, KaTeX, the web view). What is missing is a way in for each format.
 - [x] **Text decoding.** UTF-8 with or without a byte order mark, UTF-16 with a byte order mark,
   else Latin-1. A NUL byte in the first 8 KB means binary. Not handled: UTF-16 without a byte
   order mark (counts as binary), other legacy encodings.
-- [x] **Size limits.** Text files are cut at 1 MB with a note. Highlighting takes about
-  120–250 ms per MB. A 1 MB file on one line (minified) is still one long line.
-- [ ] **Incremental rendering (M–L), so no file is cut.** Show the first screen at once, then
-  stream the rest: highlight in chunks (the chunk splitter exists), send each chunk to the web
-  view as it is done (for example through the `peek://` scheme or `evaluateJavaScript`), and
-  append it. Plain text first, colors after, is one option. Then remove the 1 MB cut. Also
-  for notebooks: cells in order as they finish.
+- [x] **Size limits** (`e40b082`). The 1 MB cut is gone. Text files are cut only at 128 MB (a
+  safety limit: the extension holds the text). Colours stop after 4 MB, with a note: in
+  WebKit, highlighted code takes about 60 MB of memory per MB, plain text about 3 MB. A line
+  over 20,000 bytes is plain and wraps; only that line, the others keep their colours.
+  Markdown over 4 MB shows as highlighted source.
+- [x] **Incremental rendering** (`e40b082`, `880167c`, `95743ad`). The first part (120 lines)
+  renders at once; Quick Look shows it as soon as it is painted; the rest is highlighted in
+  waves and streams into the same page request through the `peek://` scheme handler. Colours
+  are the same as one serial pass (parse state carried over; guesses checked). Notebooks stream
+  cells in waves. The app uses the same path. Measured with `scripts/timing` (`2bb4fd4`).
+  Fixes: first block ends at a top-level line (`45d234c`); feed on GCD (`5bbcef8`).
+  End to end, median of 2, on a loaded Mac (load average 11–18), 2026-11-15:
+
+  | Input | Quick Look shows (before → after) | Last part (after) | WebContent MB (before → after) |
+  |---|---|---|---|
+  | C++ plain 1 / 10 / 50 MB | 1.9 / 1.5 / 1.3 s → 0.51 / 0.26 / 0.34 s | 2.2 / 5.1 / 6.4 s | 285 → 149 / 295 / 385 |
+  | C++ dense 1 / 10 / 50 MB | 3.1 / 2.9 / 5.4 s → 0.27 / 0.26 / 0.26 s | 1.3 / 4.7 / 4.9 s | 277 → 122 / 295 / 392 |
+  | C++ nested 1 / 10 / 50 MB | 4.2 / 4.1 / 5.0 s → 0.24 / 0.24 / 0.26 s | 1.1 / 3.6 / 4.4 s | 271 → 107 / 298 / 386 |
+  | SCSS dense 1 / 10 / 50 MB | 8.0 / 7.9 / 8.0 s → 0.26 / 0.25 / 0.31 s | 3.4 / 9.6 / 10.2 s | 283 → 127 / 354 / 463 |
+  | PHP plain 1 / 10 / 50 MB | 1.4 / 1.4 / 1.4 s → 0.18 / 0.12 / 0.17 s | 1.0 / 3.8 / 4.5 s | 139 → 64 / 112 / 209 |
+  | Vue dense 1 / 10 / 50 MB | 2.7 / 2.8 / 2.8 s → 0.17 / 0.17 / 0.21 s | 1.1 / 3.5 / 3.9 s | 287 → 135 / 392 / 481 |
+
+  Before, files over 1 MB were cut, so "before" is always about 1 MB of work. After, the last
+  part of a 10 or 50 MB file is in the page after 3–10 s; colours stop at 4 MB.
+- [ ] **PHP (and other grammars) guess badly.** In the PHP sample no block's start state meets
+  a guess, so each wave runs at serial speed (1.7 MB/s; about as before). Better guesses:
+  several candidate states, or a warm-up run over the lines before a block.
+- [ ] **Colours for the whole file (M).** Highlight only the parts near the viewport, and
+  plain text elsewhere, so that no colour limit is needed: a nonce'd script asks the scheme
+  handler for a part's colours when it scrolls into view (CSP `connect-src` for `peek:`), and
+  the core highlights that part again from its saved start state. Needs the core to keep the
+  state at each part boundary (small) and the text.
+- [ ] **Waves wait for their slowest block (S–M).** Each wave ends with a barrier, so cores sit
+  idle at its end, more so with efficiency cores. Start the next wave's guesses while the
+  serial check runs, or keep a window of blocks in flight.
+- [ ] **Notebook streaming limits.** The JSON is parsed whole before the first part. Math is
+  typeset once all parts are in (KaTeX loads at the end). Images on the first screen may not
+  be painted when Quick Look shows the preview (lazy, async decode; as before).
+- [ ] **Markdown in parts.** Markdown renders whole; over 4 MB it shows as source. Splitting
+  breaks lists and reference links.
 
 ## Test set
 
@@ -77,11 +110,12 @@ pipeline, KaTeX, the web view). What is missing is a way in for each format.
   and that every extension in `project.yml` has a sample. Edge cases are generated in
   `tests/files.rs`. Found and fixed: no grammar for `.geojson`, `.jsonc`, `.json5` (now JSON),
   `.csh` (now bash), `.astro` (now HTML), `.vb` (now ASP's VBScript); minified files took 4 s
-  per MB (lines over 20,000 bytes are now plain text).
+  per MB (lines over 20,000 bytes are now plain text, only those lines since `e40b082`).
 - [x] **Large-file benchmark** (`3164ecb`). `examples/bench.rs` makes inputs of any size from the
   samples in memory, in four shapes. First result (1 MB of C++): `plain` 228 ms, `dense` (no
   blank lines) 904 ms, `nested` (inside one open block) 1,201 ms. Chunks that do not end at
-  top level are highlighted again in series; incremental rendering must solve this.
+  top level are highlighted again in series. Solved in `e40b082`: guesses checked at marks;
+  the bench now times the first part and all parts of the streaming path.
 - [x] **Samples expanded** (`c488675`): features that the samples lacked, from a review of every
   file. `JupyterNotebook.ipynb` and `Cargo.lock` not expanded.
 - [ ] **Empty files.** Not in the set yet.
@@ -98,7 +132,8 @@ pipeline, KaTeX, the web view). What is missing is a way in for each format.
   highlighted block (`64f5298`). MDX `import`/`export` lines still show as paragraphs.
 - [x] **Config and data text.** JSON, YAML, TOML, INI, `.env`, XML as highlighted text.
 - [ ] **One-line JSON (S).** Pretty-print minified JSON. Lines over 20,000 bytes are plain text
-  now, so minified JSON has no colors. Needs key order kept (`serde_json` `preserve_order`).
+  (wrapped), so minified JSON has no colors. Needs key order kept (`serde_json`
+  `preserve_order`).
 - [x] **Wrong grammars** (`64f5298`): `.s`/`.S` (was R), `.sass` (was Haml), `.fish` (was bash),
   `.h` (was Objective-C, now C++), `httpd.conf` (was nginx), `.ksh`, `.Containerfile`.
 - [ ] **Approximate grammars.** `.vb`, `.csh`, `.astro`, `.json5` and `haproxy.cfg` use a near
@@ -139,8 +174,14 @@ pipeline, KaTeX, the web view). What is missing is a way in for each format.
   syntect compiles regexes on first use. Ideas: compile the common grammars while WebKit
   starts, or keep the extension process warm.
 
-- [ ] **WebKit start-up is the floor (about 60–80 ms).** Untested idea: return to Quick Look on
-  first paint instead of `didFinish`. Streaming the document only helps if that works.
+- [x] **Return to Quick Look on first paint** (`95743ad`). The page posts "shown" after the
+  first part's next rendering update; on "parsed" alone the first screen is still blank.
+  Fallback 100 ms after "parsed", for a view that gets no rendering updates off screen.
+  WebKit start-up (about 60–80 ms) is still the floor.
+- [ ] **Not verified in real Quick Look.** The harness runs the same code in a window; Finder's
+  space bar and iOS Files need a person. In particular: whether rAF fires before Quick Look
+  shows the view (else the 100 ms fallback applies), and the extension's memory limit with a
+  128 MB file.
 
 ## Engineering
 
@@ -167,3 +208,9 @@ pipeline, KaTeX, the web view). What is missing is a way in for each format.
 | `64f5298` | Grammar picks, scope colours, Markdown front matter |
 | `c488675` | Sample files expanded |
 | `3164ecb` | Large-input highlighting benchmark |
+| `e40b082` | Files rendered in parts; colours carried over; no 1 MB cut; long lines plain per line |
+| `880167c` | C interface for streams |
+| `95743ad` | Parts streamed into the web view; Quick Look returns on first paint |
+| `2bb4fd4` | End-to-end timing harness (`scripts/timing`) |
+| `45d234c` | First block ends at a top-level line (first wave guesses well) |
+| `5bbcef8` | Parts fed from a GCD queue |
