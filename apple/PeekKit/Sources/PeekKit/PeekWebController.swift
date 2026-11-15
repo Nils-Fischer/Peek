@@ -275,9 +275,7 @@ private final class SchemeHandler: NSObject, WKURLSchemeHandler {
     /// to a second one.
     private var served = false
     private var ended = false
-    /// Renders the parts after the first, in order.
-    private var feed: Task<Void, Never>?
-    /// Counts documents, so that a feed for an older one stops.
+    /// Counts documents, so that the feed for an older one stops.
     private var generation = 0
     private var cache: [String: Data] = [:]
     private let webRoot = Bundle.module.url(forResource: "Web", withExtension: nil)!
@@ -295,22 +293,25 @@ private final class SchemeHandler: NSObject, WKURLSchemeHandler {
         if !waiting.isEmpty {
             begin(waiting.removeFirst())
         }
+        // `next()` blocks while it renders (seconds for a large file), so
+        // the feed runs on a GCD queue, not in Swift's cooperative pool. Each
+        // part waits for the main thread, which keeps the feed in step with
+        // WebKit. An error ends the document after the parts so far.
         let generation = generation
-        feed = Task.detached(priority: .userInitiated) { [weak self] in
-            do {
-                while !Task.isCancelled, let part = try document.next() {
-                    guard let self, await self.append(part, generation) else { return }
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            while let part = try? document.next() {
+                let taken = DispatchQueue.main.sync {
+                    MainActor.assumeIsolated { self?.append(part, generation) ?? false }
                 }
-            } catch {
-                // The parts so far stay; the document ends here.
+                guard taken else { return }
             }
-            await self?.end(generation)
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { self?.end(generation) }
+            }
         }
     }
 
     private func stopFeed() {
-        feed?.cancel()
-        feed = nil
         generation += 1
     }
 
@@ -328,7 +329,6 @@ private final class SchemeHandler: NSObject, WKURLSchemeHandler {
     private func end(_ generation: Int) {
         guard generation == self.generation else { return }
         ended = true
-        feed = nil
         documentTask?.didFinish()
         documentTask = nil
     }
