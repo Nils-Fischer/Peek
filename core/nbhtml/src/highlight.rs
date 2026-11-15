@@ -137,10 +137,11 @@ fn file_grammar(code: &str, name: &str) -> Option<Grammar> {
         "containerfile" => "dockerfile",
         _ => &ext,
     };
-    // Only the start of the first line: first-line patterns (`#!`, `<?xml`,
-    // `-*- mode -*-`) are short, and searching a 4 MB line takes 240 ms.
+    // A first line up to LONG_LINE is matched whole: some patterns need its
+    // end (HTTP's `GET / HTTP/1.1`). A longer line is cut there, because
+    // searching a 4 MB line takes 240 ms.
     let first = code.lines().next().unwrap_or("");
-    let mut end = first.len().min(1024);
+    let mut end = first.len().min(LONG_LINE);
     while !first.is_char_boundary(end) {
         end -= 1;
     }
