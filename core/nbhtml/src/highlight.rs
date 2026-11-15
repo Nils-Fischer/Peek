@@ -430,7 +430,10 @@ impl Engine {
 }
 
 /// Highlight `ranges` of `text`, which follow each other, from `state`.
-/// Returns their HTML and the state at the end. See [`Engine`].
+/// Returns their HTML and the state at the end. See [`Engine`]. When a
+/// guess is wrong and its fix never meets the guessed run, the block costs
+/// a serial pass; the next blocks are still checked, as their real start
+/// state may match the guess.
 fn wave(text: &str, ranges: &[Range<usize>], g: Grammar, mut state: State) -> Option<(Vec<String>, State)> {
     let continued = |at: usize| g.ipython && after_continuation(text, at);
     if let [r] = ranges {
@@ -565,7 +568,7 @@ fn cut(text: &str, start: usize, size: usize) -> usize {
                 return pos;
             }
             if pos - start >= size {
-                let top = !line.starts_with(|c: char| c.is_whitespace() || matches!(c, '}' | ')' | ']'));
+                let top = looks_top(line);
                 if top && prev_blank {
                     return pos;
                 }
@@ -583,18 +586,26 @@ fn cut(text: &str, start: usize, size: usize) -> usize {
     text.len()
 }
 
-/// End of the first block: after `FIRST_LINES` lines or `size` bytes,
-/// whichever comes first. Stops before a long line.
+/// End of the first block: the first line that looks like top level after
+/// `FIRST_LINES` lines, so that the first wave guesses from a state that
+/// later blocks often share; or after `size` bytes. Stops before a long
+/// line.
 fn first_cut(text: &str, size: usize) -> usize {
-    let mut pos = 0;
-    for n in 0..FIRST_LINES {
+    let (mut pos, mut n) = (0, 0);
+    while pos < text.len() && pos < size {
         let line = line_at(text, pos);
-        if pos >= text.len() || pos >= size || n > 0 && line.len() > LONG_LINE {
+        if n > 0 && (line.len() > LONG_LINE || n >= FIRST_LINES && looks_top(line)) {
             break;
         }
         pos += line.len();
+        n += 1;
     }
     pos
+}
+
+/// Starts with neither white space nor a closing bracket.
+fn looks_top(line: &str) -> bool {
+    !line.starts_with(|c: char| c.is_whitespace() || matches!(c, '}' | ')' | ']'))
 }
 
 /// Writes an IPython line magic (`%matplotlib inline`, `x = %timeit f()`) or
