@@ -393,8 +393,11 @@ impl Engine {
         let (size, count) = if self.pos == 0 { (self.first, 1) } else { (self.chunk, WAVE * rayon::current_num_threads()) };
         let mut ranges = Vec::with_capacity(count);
         let mut at = self.pos;
-        while ranges.len() < count && at < text.len() && line_at(text, at).len() <= LONG_LINE {
+        // Colours stop at the end of the line that `colours` falls in.
+        let limit = if self.grammar.is_some() { line_end(text, self.colours) } else { text.len() };
+        while ranges.len() < count && at < limit && line_at(text, at).len() <= LONG_LINE {
             let end = if at == 0 { first_cut(text, size) } else { cut(text, at, size) };
+            let end = end.min(limit);
             ranges.push(at..end);
             at = end;
         }
@@ -572,6 +575,14 @@ fn run(
 fn line_at(text: &str, at: usize) -> &str {
     let rest = &text[at..];
     rest.find('\n').map_or(rest, |i| &rest[..=i])
+}
+
+/// Start of the first line at or after byte `at`.
+fn line_end(text: &str, at: usize) -> usize {
+    if at == 0 || at >= text.len() || text.as_bytes()[at - 1] == b'\n' {
+        return at.min(text.len());
+    }
+    text.as_bytes()[at..].iter().position(|&b| b == b'\n').map_or(text.len(), |i| at + i + 1)
 }
 
 /// Whether the line before `at` ends in `\`.
