@@ -135,6 +135,10 @@ fn ipython_magics_are_highlighted() {
         "%%writefile q.sql\nSELECT 1;\n",
         "s = 'a' \\\n% b\n",
     ];
+    // A magic line too long to highlight is still no Python: its `"""`
+    // opens no string.
+    let long_magic = format!("%env VALUE={}\"\"\"\nprint(42)\n", "a".repeat(20_001));
+    let cells: Vec<&str> = cells.into_iter().chain([long_magic.as_str()]).collect();
     let nb = serde_json::json!({
         "cells": cells.iter().map(|c| serde_json::json!(
             {"cell_type": "code", "metadata": {}, "outputs": [], "execution_count": 1, "source": c})).collect::<Vec<_>>(),
@@ -149,6 +153,7 @@ fn ipython_magics_are_highlighted() {
     assert!(html.contains(r#"<span class="f">echo</span> hi"#), "cell magic body as bash");
     assert!(html.contains(r#"<span class="k">SELECT</span>"#), "writefile body by extension");
     assert!(!html.contains(r#"<span class="k">%</span>"#), "after a line continuation, % is modulo");
+    assert!(html.contains(r#"<span class="f">print</span>(<span class="n">42</span>)"#), "after a long magic line");
 }
 
 /// Scripts do not run, so widgets and interactive charts get a static

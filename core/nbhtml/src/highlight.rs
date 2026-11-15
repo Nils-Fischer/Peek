@@ -457,9 +457,14 @@ impl Engine {
     /// lines after it get the right colours (a string or comment may go on
     /// after it). A line over `LONG_PARSE` bytes counts as an empty line
     /// instead: one line cannot be split, and it may cost seconds.
+    /// IPython: a magic or shell line counts as an empty line, as in `run`.
     fn parse_long(&mut self, text: &str, line: Range<usize>) {
         if let (Some(g), Some(state)) = (self.grammar, &mut self.state) {
-            let source = if line.len() <= LONG_PARSE { &text[line] } else { "\n" };
+            let magic = g.ipython
+                && !after_continuation(text, line.start)
+                && state.stack.len() <= 1
+                && magic_parts(&text[line.clone()]).is_some();
+            let source = if magic || line.len() > LONG_PARSE { "\n" } else { &text[line] };
             if state.skip(source, g.ss).is_none() {
                 (self.grammar, self.state) = (None, None);
             }
@@ -657,24 +662,7 @@ fn looks_top(line: &str) -> bool {
 /// Writes an IPython line magic (`%matplotlib inline`, `x = %timeit f()`) or
 /// shell line (`!pip install x`, `files = !ls`). False if `line` is neither.
 fn magic_line(spans: &mut Spans, line: &str, ss: &'static SyntaxSet) -> bool {
-    let body = line.trim_start();
-    let indent = &line[..line.len() - body.len()];
-    // Optional assignment: `name =` or `a, b =`, but not `==`.
-    let (target, command) = match body.split_once('=') {
-        Some((lhs, rhs))
-            if !lhs.trim().is_empty()
-                && lhs.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | ',' | ' '))
-                && !rhs.starts_with('=')
-                && rhs.trim_start().starts_with(['!', '%']) =>
-        {
-            let rhs_start = rhs.len() - rhs.trim_start().len();
-            (&body[..lhs.len() + 1 + rhs_start], rhs.trim_start())
-        }
-        _ => ("", body),
-    };
-    if !command.starts_with(['!', '%']) {
-        return false;
-    }
+    let Some((indent, target, command)) = magic_parts(line) else { return false };
     spans.push(indent, "");
     spans.push(target, "");
     let one_line = |code: &str, token: &str| {
@@ -697,6 +685,27 @@ fn magic_line(spans: &mut Spans, line: &str, ss: &'static SyntaxSet) -> bool {
         None => spans.push(args, ""),
     }
     true
+}
+
+/// An IPython line magic or shell line, split into its indent, its
+/// assignment target (`x = `) and its command (`%…` or `!…`).
+fn magic_parts(line: &str) -> Option<(&str, &str, &str)> {
+    let body = line.trim_start();
+    let indent = &line[..line.len() - body.len()];
+    // Optional assignment: `name =` or `a, b =`, but not `==`.
+    let (target, command) = match body.split_once('=') {
+        Some((lhs, rhs))
+            if !lhs.trim().is_empty()
+                && lhs.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | ',' | ' '))
+                && !rhs.starts_with('=')
+                && rhs.trim_start().starts_with(['!', '%']) =>
+        {
+            let rhs_start = rhs.len() - rhs.trim_start().len();
+            (&body[..lhs.len() + 1 + rhs_start], rhs.trim_start())
+        }
+        _ => ("", body),
+    };
+    command.starts_with(['!', '%']).then_some((indent, target, command))
 }
 
 /// Writes text runs; neighbours with the same class share one span.
