@@ -15,8 +15,7 @@ Effort: **S** = hours, **M** = a day or two, **L** = more.
   the app.
 - [ ] **Re-review of the last fixes.** Fable reviewed the last four feature commits (`1f6b195` to
   `12a08c3`). The fixes after that review (`4b75402`, `964f2c9`) are not re-reviewed.
-- [ ] **`main` branch.** The repo had no commits before this work, so all of it is on
-  `perf/fast-preview`, and `main` does not exist.
+- [x] **`main` branch.** Created at the tip of `perf/fast-preview` (`3164ecb`).
 
 ## Product
 
@@ -79,8 +78,13 @@ pipeline, KaTeX, the web view). What is missing is a way in for each format.
   `tests/files.rs`. Found and fixed: no grammar for `.geojson`, `.jsonc`, `.json5` (now JSON),
   `.csh` (now bash), `.astro` (now HTML), `.vb` (now ASP's VBScript); minified files took 4 s
   per MB (lines over 20,000 bytes are now plain text).
-- [ ] **Empty files and a large-file speed test.** Not in the set yet. A speed test would need a
-  time limit, which is flaky on CI; maybe a separate benchmark instead.
+- [x] **Large-file benchmark** (`3164ecb`). `examples/bench.rs` makes inputs of any size from the
+  samples in memory, in four shapes. First result (1 MB of C++): `plain` 228 ms, `dense` (no
+  blank lines) 904 ms, `nested` (inside one open block) 1,201 ms. Chunks that do not end at
+  top level are highlighted again in series; incremental rendering must solve this.
+- [x] **Samples expanded** (`c488675`): features that the samples lacked, from a review of every
+  file. `JupyterNotebook.ipynb` and `Cargo.lock` not expanded.
+- [ ] **Empty files.** Not in the set yet.
 
 ### Formats
 
@@ -90,12 +94,20 @@ pipeline, KaTeX, the web view). What is missing is a way in for each format.
   reach Peek (`.tsx` does).
 - [x] **Markdown.** GitHub-flavoured tables and task lists, math, highlighted code blocks,
   relative images in the app. Another Markdown extension may win in Quick Look (see above).
-- [ ] **Markdown front matter (S).** YAML front matter renders as a rule and a paragraph.
+- [x] **Markdown front matter.** YAML (`---`) and TOML (`+++`) front matter shows as a
+  highlighted block (`64f5298`). MDX `import`/`export` lines still show as paragraphs.
 - [x] **Config and data text.** JSON, YAML, TOML, INI, `.env`, XML as highlighted text.
 - [ ] **One-line JSON (S).** Pretty-print minified JSON. Lines over 20,000 bytes are plain text
   now, so minified JSON has no colors. Needs key order kept (`serde_json` `preserve_order`).
-- [ ] **Approximate grammars.** `.vb`, `.csh` and `.astro` use a near grammar (VBScript, bash,
-  HTML). A real grammar could be added as a `.sublime-syntax` file.
+- [x] **Wrong grammars** (`64f5298`): `.s`/`.S` (was R), `.sass` (was Haml), `.fish` (was bash),
+  `.h` (was Objective-C, now C++), `httpd.conf` (was nginx), `.ksh`, `.Containerfile`.
+- [ ] **Approximate grammars.** `.vb`, `.csh`, `.astro`, `.json5` and `haproxy.cfg` use a near
+  grammar (VBScript, bash, HTML, JSON, INI); neither syntax set has a real one. JSON5 shows
+  unquoted keys and single quotes as errors; HAProxy lines show as strings. A real grammar could
+  be added as a `.sublime-syntax` file.
+- [ ] **Grammar faults in samples.** From the sample review: an unclosed quote or bracket spoils
+  the rest of `build.bat`, `ess-julia.el` and `common.scm`; `.el` and `.scm` use Common Lisp;
+  Swift, PowerShell, Haskell and OCaml miss some function, variable and type classes.
 - [ ] **`.plist` (S).** Not claimed: binary plists would only show the file card.
 - [ ] **Tables (M).** CSV and TSV as a table, with a row limit for large files. App only for CSV:
   Quick Look keeps CSV for its own table (TSV not checked).
@@ -150,3 +162,8 @@ pipeline, KaTeX, the web view). What is missing is a way in for each format.
 | `12a08c3` | Output images served apart instead of base64 |
 | `4b75402` | Review fixes: bounded attachments and sizes, lenient fields |
 | `964f2c9` | TeX found behind any numeric character reference |
+| `011d7c6` | Code, Markdown and other text files (`render_file`) |
+| `6b908a2` | Code files without a frame |
+| `64f5298` | Grammar picks, scope colours, Markdown front matter |
+| `c488675` | Sample files expanded |
+| `3164ecb` | Large-input highlighting benchmark |
