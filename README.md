@@ -16,6 +16,7 @@ other text in about 220 languages.
 | `scripts/build-core.sh` | Builds `apple/PeekKit/PeekCoreFFI.xcframework` from `core/`. |
 | `scripts/make_sample.py` | Builds and runs the test notebook (`core/nbhtml/tests/fixtures/sample.ipynb`). |
 | `scripts/snapshot.swift` | Renders an HTML file in WKWebView and saves a PNG. |
+| `scripts/timing` | End-to-end timing of a preview in a real WKWebView (Swift package, links PeekKit). |
 
 ## Build the apps
 
@@ -42,11 +43,31 @@ cargo test
 cargo run --release -p nbhtml -- notebook.ipynb > out.html   # or any other file
 swiftc -O -o /tmp/snapshot scripts/snapshot.swift && /tmp/snapshot out.html out.png 1000 dark
 uv run scripts/make_sample.py   # regenerate the fixture (needs a working Jupyter kernel)
-cargo run --release -p nbhtml --example bench -- --size 1M,10M   # highlighting speed on large inputs
+cargo run --release -p nbhtml --example bench -- --size 1M,10M   # rendering speed on large inputs
 ```
 
 The benchmark makes its inputs (1 MB and more) from `core/nbhtml/tests/samples` each run, so the
-repo holds no large files. `--write DIR` saves them, for example to open in Quick Look.
+repo holds no large files. `--write DIR` saves them, for example to open in Quick Look. It times
+the streaming path that Quick Look uses: the first part (what Quick Look shows first) and all parts.
+
+### End-to-end timing
+
+`scripts/timing` times a preview as Quick Look runs it: render off the main thread, start WebKit
+meanwhile, load, in a real WKWebView in a window of Quick Look's size. Build the core first.
+
+```sh
+./scripts/build-core.sh
+cargo run --release -p nbhtml --example bench -- --size 10M --shape plain --write /tmp/peek-bench test.cpp
+swift run -c release --package-path scripts/timing peek-timing --runs 3 /tmp/peek-bench/test-plain-10M.cpp
+```
+
+Columns, in ms from the start: `render` (first part rendered), `first` (`load` returned: Quick Look
+shows the preview here), `paint` (a snapshot after `first`), `last` (all parts are in the page);
+then the memory of the WebContent process and the peak of the harness process (which stands for
+the extension). `--check` compares the text in the page with the file: no part lost, doubled or out
+of order. `--png DIR` saves the first screen and a screen deep in the page.
+
+Timings vary a lot with other load on the Mac; compare runs made close together.
 
 ### Rust toolchain
 
