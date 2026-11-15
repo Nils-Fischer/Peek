@@ -65,8 +65,14 @@ pipeline, KaTeX, the web view). What is missing is a way in for each format.
 - [x] **Size limits** (`e40b082`). The 1 MB cut is gone. Text files are cut only at 128 MB (a
   safety limit: the extension holds the text). Colours stop after 4 MB, with a note: in
   WebKit, highlighted code takes about 60 MB of memory per MB, plain text about 3 MB. A line
-  over 20,000 bytes is plain and wraps; only that line, the others keep their colours.
+  over 20,000 bytes is plain and wraps; only that line, the others keep their colours. The
+  parser still goes over it, after its text is out (`e5e1043`), up to 256 KB (about 0.4 s);
+  after a longer line the colours can be wrong, as the parser sees an empty line instead.
   Markdown over 4 MB shows as highlighted source.
+- [x] **Review round 1** (fixes `d3b2a07`, `e5e1043`, `44b9790`, `e7bfea4`, `1bd25d8`,
+  `3c8cc67`): long lines escaped one block at a time; long lines parsed; colours stop at the
+  limit, not after a wave; the first part has a byte budget; the text and cells are freed
+  after use; page messages carry a document token.
 - [x] **Incremental rendering** (`e40b082`, `880167c`, `95743ad`). The first part (120 lines)
   renders at once; Quick Look shows it as soon as it is painted; the rest is highlighted in
   waves and streams into the same page request through the `peek://` scheme handler. Colours
