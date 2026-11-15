@@ -378,17 +378,22 @@ impl Engine {
     }
 
     fn fill(&mut self, text: &str) {
-        if let Some(line) = self.unparsed.take() {
+        // The state after a long line matters only if colours go on after it.
+        if let Some(line) = self.unparsed.take()
+            && line.end < self.colours
+        {
             self.parse_long(text, line);
         }
-        if self.long.is_some() || line_at(text, self.pos).len() > LONG_LINE {
-            return self.long_line(text);
-        }
-        if self.grammar.is_some() && self.pos >= self.colours {
+        // Checked before long lines too: a run of them must not keep the
+        // parser busy past the limit.
+        if self.long.is_none() && self.grammar.is_some() && self.pos >= self.colours {
             (self.grammar, self.state) = (None, None);
             let mb = self.colours >> 20;
             let html = format!("Colours end here, after {mb} MB: more would take too much memory. The rest is plain text.");
             self.done.push_back(Block { html, rows: 2, kind: Kind::Note });
+        }
+        if self.long.is_some() || line_at(text, self.pos).len() > LONG_LINE {
+            return self.long_line(text);
         }
         let (size, count) = if self.pos == 0 { (self.first, 1) } else { (self.chunk, WAVE * rayon::current_num_threads()) };
         let mut ranges = Vec::with_capacity(count);
