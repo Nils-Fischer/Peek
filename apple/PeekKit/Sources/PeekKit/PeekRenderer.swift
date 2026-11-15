@@ -13,6 +13,8 @@ extension UTType {
 /// it can be shown once.
 public final class RenderedDocument: @unchecked Sendable {
     let first: Part
+    /// Names this document in the page's messages to the web view.
+    let token: String
     private let stream: OpaquePointer
     /// `peek_stream_next` calls must not overlap.
     private let lock = NSLock()
@@ -28,8 +30,9 @@ public final class RenderedDocument: @unchecked Sendable {
         let data: Data
     }
 
-    fileprivate init(stream: OpaquePointer) throws {
+    fileprivate init(stream: OpaquePointer, token: String) throws {
         self.stream = stream
+        self.token = token
         guard let first = try Self.next(stream) else {
             peek_stream_free(stream)
             throw PeekRenderer.Failure(message: "The renderer returned no output.")
@@ -80,10 +83,11 @@ public enum PeekRenderer {
     /// the HTML. Thread-safe and CPU-bound: call it off the main actor.
     /// `remoteImages`: let https images load. Keep it off in Quick Look.
     public static func render(_ data: Data, name: String?, remoteImages: Bool = false) throws -> RenderedDocument {
+        let token = UUID().uuidString
         let start = data.withUnsafeBytes { raw in
             peek_stream_new(
                 raw.bindMemory(to: UInt8.self).baseAddress, raw.count, name, PeekWeb.assetBase, PeekWeb.imageBase,
-                remoteImages)
+                remoteImages, token)
         }
         if let error = start.error {
             defer { peek_free_string(error) }
@@ -92,7 +96,7 @@ public enum PeekRenderer {
         guard let stream = start.stream else {
             throw Failure(message: "The renderer returned no output.")
         }
-        return try RenderedDocument(stream: stream)
+        return try RenderedDocument(stream: stream, token: token)
     }
 
     /// One self-contained HTML document, images embedded, all at once.

@@ -77,7 +77,7 @@ fn text_decoding_and_limits() {
 #[test]
 fn large_files_come_in_parts_that_join_to_one_document() {
     let code: String = (0..40_000).map(|i| format!("fn f{i}() {{ let s = \"{i}\"; }}\n")).collect();
-    let opts = Options { asset_base: Some("peek://local/_peek/".into()), notify: true, ..Default::default() };
+    let opts = Options { asset_base: Some("peek://local/_peek/".into()), notify: Some("doc-1".into()), ..Default::default() };
     let parts: Vec<String> = nbhtml::render_stream("big.rs", code.as_bytes(), &opts).unwrap().map(|p| p.html).collect();
     assert!(parts.len() > 3, "{} parts", parts.len());
 
@@ -85,7 +85,7 @@ fn large_files_come_in_parts_that_join_to_one_document() {
     // it tells the web view that it is in.
     let first = &parts[0];
     assert!(first.starts_with("<!doctype html>") && first.len() < 128 << 10, "{}", first.len());
-    assert_eq!(first.matches("postMessage(\"shown\")").count(), 1);
+    assert_eq!(first.matches("postMessage(\"shown:doc-1\")").count(), 1);
     assert!(parts.last().unwrap().ends_with("</body></html>\n"));
 
     // Joined, the parts hold every line once, in order.

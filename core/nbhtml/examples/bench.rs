@@ -84,7 +84,7 @@ fn options() -> nbhtml::Options {
     nbhtml::Options {
         asset_base: Some("peek://local/_peek/".into()),
         image_base: Some("peek://local/_img/".into()),
-        notify: true,
+        notify: Some("bench".into()),
         ..Default::default()
     }
 }

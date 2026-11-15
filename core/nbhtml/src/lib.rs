@@ -39,10 +39,13 @@ pub struct Options {
     /// page links them, lazily loaded, instead of embedding base64 `data:`
     /// URIs: WebKit loads image-heavy notebooks about twice as fast.
     pub image_base: Option<String>,
-    /// Post `"shown"` to the web view's `peek` message handler once the
-    /// first part of a [`Stream`] is in the page (Peek's web view waits for
-    /// it). When the first part holds math, `peek.js` posts it after KaTeX.
-    pub notify: bool,
+    /// Token of this document for the web view's `peek` message handler.
+    /// When set, the page posts `parsed:<token>` once the first part of a
+    /// [`Stream`] is in, and `shown:<token>` once it is painted (Peek's web
+    /// view waits for it); with math in the first part, `peek.js` posts them
+    /// after KaTeX. The token tells a document's messages from those of the
+    /// one before. Only ASCII letters, digits and `-` are kept.
+    pub notify: Option<String>,
 }
 
 /// A rendered notebook and the output images its HTML links.
@@ -176,7 +179,8 @@ pub struct Stream {
     nonce: String,
     layout: &'static str,
     asset_base: Option<String>,
-    notify: bool,
+    /// `Options::notify`, cleaned.
+    notify: Option<String>,
     math: bool,
     ended: bool,
     /// Shown at the end of a text file: it was cut at `TEXT_LIMIT`.
@@ -202,9 +206,14 @@ enum Body {
 /// Ends the first part (`Options::notify`). Posts "parsed" at once, and
 /// "shown" after the next rendering update, once the first screen is
 /// painted: the parser adds parts to the page without laying it out.
-const SHOWN_JS: &str = "(m => { m?.postMessage(\"parsed\"); \
-requestAnimationFrame(() => setTimeout(() => m?.postMessage(\"shown\"))) \
-})(window.webkit?.messageHandlers?.peek)";
+/// `token` holds only letters, digits and `-`.
+fn shown_js(token: &str) -> String {
+    format!(
+        "(m => {{ m?.postMessage(\"parsed:{token}\"); \
+         requestAnimationFrame(() => setTimeout(() => m?.postMessage(\"shown:{token}\"))) \
+         }})(window.webkit?.messageHandlers?.peek)"
+    )
+}
 
 /// The first part of a text file takes more blocks until it has this many
 /// rows (a screen is 48 rows at Quick Look's 1000 px) or `FIRST_HTML`
@@ -220,7 +229,8 @@ impl Stream {
     fn new(body: Body, layout: &'static str, title: &str, opts: &Options) -> Stream {
         let nonce = nonce();
         let head = head(title, opts, &nonce, layout);
-        let (asset_base, notify) = (opts.asset_base.clone(), opts.notify);
+        let asset_base = opts.asset_base.clone();
+        let notify = opts.notify.as_ref().map(|t| t.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect());
         Stream { body, head: Some(head), nonce, layout, asset_base, notify, math: false, ended: false, note: None }
     }
 
@@ -250,7 +260,8 @@ impl Stream {
 <link rel="stylesheet" href="{base}katex/katex.min.css">
 <script defer nonce="{nonce}" src="{base}katex/katex.min.js"></script>
 <script defer nonce="{nonce}" src="{base}katex/contrib/auto-render.min.js"></script>
-<script defer nonce="{nonce}" src="{base}peek.js"></script>"#
+<script defer nonce="{nonce}" src="{base}peek.js" data-token="{token}"></script>"#,
+                token = self.notify.as_deref().unwrap_or_default()
             );
         }
         tail.push_str("</body></html>\n");
@@ -304,8 +315,8 @@ impl Iterator for Stream {
             },
         };
         self.math |= math;
-        if first && self.notify && !math {
-            let _ = write!(html, r#"<script nonce="{}">{SHOWN_JS}</script>"#, self.nonce);
+        if let (true, Some(token), false) = (first, &self.notify, math) {
+            let _ = write!(html, r#"<script nonce="{}">{}</script>"#, self.nonce, shown_js(token));
         }
         if !more {
             self.ended = true;

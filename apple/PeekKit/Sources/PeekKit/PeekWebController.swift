@@ -36,7 +36,9 @@ public final class PeekWebController: NSObject {
     /// Started by `prepare()`; its request waits for the document.
     private var prepared: WKNavigation?
     private var started = false
-    private var pendingLoad: (id: Int, navigation: WKNavigation?, continuation: CheckedContinuation<Void, Never>)?
+    private var pendingLoad: (
+        id: Int, token: String, navigation: WKNavigation?, continuation: CheckedContinuation<Void, Never>
+    )?
     private var loadCount = 0
     private var loadingObservation: NSKeyValueObservation?
     /// Navigation of the last document, until all of it is in the page.
@@ -120,7 +122,7 @@ public final class PeekWebController: NSObject {
                 handler.show(document)
                 let navigation = prepared ?? loadDocument()
                 prepared = nil
-                pendingLoad = (id, navigation, continuation)
+                pendingLoad = (id, document.token, navigation, continuation)
                 loading = navigation
                 complete = false
             }
@@ -167,14 +169,19 @@ public final class PeekWebController: NSObject {
     /// may get no rendering updates, so "shown" may not come before it is.
     private static let paintWait = Duration.milliseconds(100)
 
-    /// From the page's own script (nonce'd): "parsed" when its first part is
-    /// in, "shown" after the next rendering update, when it is painted.
+    /// From the page's own script (nonce'd): "parsed:<token>" when its first
+    /// part is in, "shown:<token>" after the next rendering update, when it
+    /// is painted. Messages of an earlier document, still queued after a
+    /// newer load began, carry its token and do not count.
     fileprivate func pageSaid(_ message: String) {
-        switch message {
+        guard let pending = pendingLoad, let colon = message.firstIndex(of: ":"),
+              message[message.index(after: colon)...] == pending.token
+        else { return }
+        switch message[..<colon] {
         case "shown":
             finishPendingLoad()
         case "parsed":
-            guard let id = pendingLoad?.id else { return }
+            let id = pending.id
             Task {
                 try? await Task.sleep(for: Self.paintWait)
                 if pendingLoad?.id == id { finishPendingLoad() }

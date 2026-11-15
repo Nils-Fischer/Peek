@@ -75,7 +75,7 @@ unsafe fn args<'a>(
         image_base: unsafe { opt_string(image_base) },
         title: None,
         remote_images,
-        notify: false,
+        notify: None,
     };
     (name, bytes, opts)
 }
@@ -113,9 +113,10 @@ pub struct PeekStreamStart {
 
 /// Start rendering a file in parts. Parse errors come here; the work for
 /// each part is done by [`peek_stream_next`]. The bytes are copied.
+/// `token` names the document in the page's messages (`Options::notify`).
 ///
 /// # Safety
-/// As for [`peek_render_file`].
+/// As for [`peek_render_file`]; `token` must be null or a valid C string.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn peek_stream_new(
     bytes: *const u8,
@@ -124,11 +125,13 @@ pub unsafe extern "C" fn peek_stream_new(
     asset_base: *const c_char,
     image_base: *const c_char,
     remote_images: bool,
+    token: *const c_char,
 ) -> PeekStreamStart {
     let outcome = catch_unwind(AssertUnwindSafe(|| {
         // SAFETY: the caller's guarantees, as for `peek_render_file`.
         let (name, bytes, opts) = unsafe { args(bytes, len, name, asset_base, image_base, remote_images) };
-        let opts = nbhtml::Options { notify: true, ..opts };
+        // SAFETY: caller guarantees null or a valid C string.
+        let opts = nbhtml::Options { notify: Some(unsafe { opt_string(token) }.unwrap_or_default()), ..opts };
         nbhtml::render_stream(&name, bytes, &opts).map_err(|e| e.to_string())
     }));
     match outcome {

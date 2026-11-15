@@ -39,8 +39,8 @@ void peek_free_result(PeekRenderResult result);
 
 /// A file rendered in parts, so that its start shows before the rest is done.
 /// Joined in order, the parts are one HTML document; the first holds the
-/// document's head and first screen. It posts "shown" to the web view's
-/// `peek` script message handler once it is in the page.
+/// document's head and first screen. It posts "parsed:<token>" and then
+/// "shown:<token>" (once painted) to the web view's `peek` message handler.
 typedef struct PeekStream PeekStream;
 
 /// Exactly one of `stream` and `error` is non-null. Free `error` with
@@ -52,11 +52,14 @@ typedef struct {
 
 /// Start rendering a file in parts; arguments as for peek_render_file().
 /// The bytes are copied. Errors (not a notebook, binary) come here.
+/// `token` (letters, digits, `-`) names the document in the page's messages
+/// "parsed:<token>" and "shown:<token>".
 PeekStreamStart peek_stream_new(const uint8_t *_Nullable bytes, size_t len,
                                 const char *_Nullable name,
                                 const char *_Nullable asset_base,
                                 const char *_Nullable image_base,
-                                bool remote_images);
+                                bool remote_images,
+                                const char *_Nullable token);
 
 /// The next part and the images it links; both `html` and `error` are NULL
 /// at the end. Blocks while the part renders (CPU-bound, on all cores).
