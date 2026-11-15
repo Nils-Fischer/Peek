@@ -12,7 +12,8 @@ typedef struct {
     size_t len;
 } PeekImage;
 
-/// Exactly one of `html` and `error` is non-null. Free with peek_free_result().
+/// Exactly one of `html` and `error` is non-null, except at the end of a
+/// stream (both NULL). Free with peek_free_result().
 typedef struct {
     char *_Nullable html;
     char *_Nullable error;
@@ -35,3 +36,35 @@ PeekRenderResult peek_render_file(const uint8_t *_Nullable bytes, size_t len,
 
 /// Free everything in a result from peek_render_file().
 void peek_free_result(PeekRenderResult result);
+
+/// A file rendered in parts, so that its start shows before the rest is done.
+/// Joined in order, the parts are one HTML document; the first holds the
+/// document's head and first screen. It posts "shown" to the web view's
+/// `peek` script message handler once it is in the page.
+typedef struct PeekStream PeekStream;
+
+/// Exactly one of `stream` and `error` is non-null. Free `error` with
+/// peek_free_string().
+typedef struct {
+    PeekStream *_Nullable stream;
+    char *_Nullable error;
+} PeekStreamStart;
+
+/// Start rendering a file in parts; arguments as for peek_render_file().
+/// The bytes are copied. Errors (not a notebook, binary) come here.
+PeekStreamStart peek_stream_new(const uint8_t *_Nullable bytes, size_t len,
+                                const char *_Nullable name,
+                                const char *_Nullable asset_base,
+                                const char *_Nullable image_base,
+                                bool remote_images);
+
+/// The next part and the images it links; both `html` and `error` are NULL
+/// at the end. Blocks while the part renders (CPU-bound, on all cores).
+/// Not thread-safe: calls for one stream must not overlap.
+PeekRenderResult peek_stream_next(PeekStream *_Nonnull stream);
+
+/// Free a stream; parts not yet taken are not rendered.
+void peek_stream_free(PeekStream *_Nullable stream);
+
+/// Free a string from this library.
+void peek_free_string(char *_Nullable s);
