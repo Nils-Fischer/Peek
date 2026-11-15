@@ -60,6 +60,12 @@ fn text_decoding_and_limits() {
     let shown = html("mixed.js", mixed.as_bytes());
     assert_eq!(shown.matches(r#"<span class="k">let</span>"#).count(), 2, "both short lines highlighted");
 
+    // The parser goes over the long line: a string that goes on past it
+    // ends where it should.
+    let string = format!("s = \"\"\"\n{}\"\"\"\nprint(42)\n", "a".repeat(20_001));
+    let shown = html("long.py", string.as_bytes());
+    assert!(shown.contains(r#"<span class="f">print</span>"#), "print is code, not string");
+
     // 3 MB of 4-byte characters: shown in full, in parts, and no
     // character is cut where a part ends.
     let big = "😀".repeat(3 << 18) + "END";

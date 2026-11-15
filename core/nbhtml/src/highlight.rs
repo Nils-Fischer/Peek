@@ -99,6 +99,10 @@ const MARK: usize = 16;
 /// highlighted code takes about 60 MB of memory per MB (a span and a text
 /// node per token), plain text about 3 MB.
 const COLOURS: usize = 4 << 20;
+/// Longest line that the parser goes over without colouring it (see
+/// `Engine::parse_long`). The parser takes about 1.5 s per MB of minified
+/// JavaScript, so this delays the parts after such a line by up to 0.4 s.
+const LONG_PARSE: usize = 256 << 10;
 /// Characters per row of wrapped long-line text, for its estimated height.
 const WRAP: usize = 110;
 
@@ -340,8 +344,10 @@ struct Engine {
     chunk: usize,
     /// Bytes after which the text is plain.
     colours: usize,
-    /// End of the long line that `pos` is in, while its blocks come.
-    long: Option<usize>,
+    /// The long line that `pos` is in, while its blocks come.
+    long: Option<Range<usize>>,
+    /// A long line whose text is out but that the parser has not seen.
+    unparsed: Option<Range<usize>>,
     done: VecDeque<Block>,
 }
 
@@ -361,7 +367,7 @@ struct Mark {
 impl Engine {
     fn new(grammar: Option<Grammar>, first: usize, chunk: usize, colours: usize) -> Engine {
         let state = grammar.map(|g| State::new(g.syntax));
-        Engine { grammar, pos: 0, state, first, chunk, colours, long: None, done: VecDeque::new() }
+        Engine { grammar, pos: 0, state, first, chunk, colours, long: None, unparsed: None, done: VecDeque::new() }
     }
 
     fn next(&mut self, text: &str) -> Option<Block> {
@@ -372,6 +378,9 @@ impl Engine {
     }
 
     fn fill(&mut self, text: &str) {
+        if let Some(line) = self.unparsed.take() {
+            self.parse_long(text, line);
+        }
         if self.long.is_some() || line_at(text, self.pos).len() > LONG_LINE {
             return self.long_line(text);
         }
@@ -411,25 +420,41 @@ impl Engine {
 
     /// One block of a line too long to highlight: plain text. One block
     /// per call, so that a huge line is not held twice (text and HTML).
-    /// After the last block the parser sees an empty line instead, so the
-    /// lines after keep their colours.
+    /// The parser goes over the line later (`parse_long`), so its text
+    /// shows first.
     fn long_line(&mut self, text: &str) {
-        let end = *self.long.get_or_insert(self.pos + line_at(text, self.pos).len());
-        let mut cut = end.min(self.pos + self.chunk);
+        let line = match &self.long {
+            Some(line) => line.clone(),
+            None => self.pos..self.pos + line_at(text, self.pos).len(),
+        };
+        let mut cut = line.end.min(self.pos + self.chunk);
         while !text.is_char_boundary(cut) {
             cut -= 1;
         }
         let piece = &text[self.pos..cut];
         self.done.push_back(Block { html: escape(piece), rows: piece.len().div_ceil(WRAP), kind: Kind::Long });
         self.pos = cut;
-        if cut < end {
+        if cut < line.end {
+            self.long = Some(line);
             return;
         }
         self.long = None;
-        if let (Some(g), Some(state)) = (self.grammar, &mut self.state)
-            && state.skip("\n", g.ss).is_none()
-        {
-            (self.grammar, self.state) = (None, None);
+        // With nothing after it, the state after the line is not needed.
+        if line.end < text.len() {
+            self.unparsed = Some(line);
+        }
+    }
+
+    /// Run the parser over a long line whose text is out, so that the
+    /// lines after it get the right colours (a string or comment may go on
+    /// after it). A line over `LONG_PARSE` bytes counts as an empty line
+    /// instead: one line cannot be split, and it may cost seconds.
+    fn parse_long(&mut self, text: &str, line: Range<usize>) {
+        if let (Some(g), Some(state)) = (self.grammar, &mut self.state) {
+            let source = if line.len() <= LONG_PARSE { &text[line] } else { "\n" };
+            if state.skip(source, g.ss).is_none() {
+                (self.grammar, self.state) = (None, None);
+            }
         }
     }
 }
