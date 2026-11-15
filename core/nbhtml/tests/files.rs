@@ -53,12 +53,40 @@ fn text_decoding_and_limits() {
     let minified = "var a=1;".repeat(1 << 17);
     let shown = html("app.min.js", minified.as_bytes());
     assert!(shown.contains("var a=1;var a=1;") && !shown.contains(r#"<span class="k">"#));
+    assert!(shown.contains(r#"class="part long""#), "long lines wrap");
 
-    // 3 MB of 4-byte characters: cut at 1 MB, inside a character.
+    // Only the long line is plain: the lines around it keep their colours.
+    let mixed = format!("let x = 1;\n{minified}\nlet y = 2;\n");
+    let shown = html("mixed.js", mixed.as_bytes());
+    assert_eq!(shown.matches(r#"<span class="k">let</span>"#).count(), 2, "both short lines highlighted");
+
+    // 3 MB of 4-byte characters: shown in full, in parts, and no
+    // character is cut where a part ends.
     let big = "😀".repeat(3 << 18) + "END";
     let shown = html("big.log", big.as_bytes());
-    assert!(!shown.contains("END") && !shown.contains('\u{fffd}'));
-    assert!(shown.contains("Showing the first 1.0 MB of 3.0 MB."), "note about the cut");
+    assert!(shown.contains("END") && !shown.contains('\u{fffd}'));
+    assert!(shown.matches(r#"<span class="part"#).count() > 1);
+}
+
+#[test]
+fn large_files_come_in_parts_that_join_to_one_document() {
+    let code: String = (0..40_000).map(|i| format!("fn f{i}() {{ let s = \"{i}\"; }}\n")).collect();
+    let opts = Options { asset_base: Some("peek://local/_peek/".into()), notify: true, ..Default::default() };
+    let parts: Vec<String> = nbhtml::render_stream("big.rs", code.as_bytes(), &opts).unwrap().map(|p| p.html).collect();
+    assert!(parts.len() > 3, "{} parts", parts.len());
+
+    // The first part opens the document and holds only the first screens;
+    // it tells the web view that it is in.
+    let first = &parts[0];
+    assert!(first.starts_with("<!doctype html>") && first.len() < 128 << 10, "{}", first.len());
+    assert_eq!(first.matches("postMessage(\"shown\")").count(), 1);
+    assert!(parts.last().unwrap().ends_with("</body></html>\n"));
+
+    // Joined, the parts hold every line once, in order.
+    let html = parts.concat();
+    assert_eq!(html.matches(r#"<span class="k">fn</span>"#).count(), 40_000);
+    let at = |name: &str| html.find(&format!(">{name}<")).unwrap();
+    assert!(at("f0") < at("f20000") && at("f20000") < at("f39999"));
 }
 
 #[test]

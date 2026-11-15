@@ -57,11 +57,9 @@ fn every_sample_renders_and_code_is_highlighted() {
             "md" | "markdown" | "mdown" | "mkd" | "mdx" | "rmd" | "qmd" => {
                 html.contains(r#"<div class="md">"#)
             }
-            _ => {
-                html.contains(r#"<pre class="hl"><code><span class=""#)
-                    || html.contains(r#"<pre class="hl"><code>"#)
-                        && html.contains(r#"<span class=""#)
-            }
+            // A span with one of the highlight classes (highlight.rs).
+            _ => html.contains(r#"<pre class="hl">"#)
+                && "csnkftvghid".chars().any(|c| html.contains(&format!(r#"<span class="{c}">"#))),
         };
         if !ok {
             failures.push(format!("{shown}: no grammar found"));

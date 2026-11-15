@@ -16,6 +16,7 @@ mod markdown;
 
 use base64::Engine;
 use rayon::prelude::*;
+use highlight::Kind;
 use ipynb::{Cell, MimeBundle, Notebook, Output, StreamName};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -38,6 +39,10 @@ pub struct Options {
     /// page links them, lazily loaded, instead of embedding base64 `data:`
     /// URIs: WebKit loads image-heavy notebooks about twice as fast.
     pub image_base: Option<String>,
+    /// Post `"shown"` to the web view's `peek` message handler once the
+    /// first part of a [`Stream`] is in the page (Peek's web view waits for
+    /// it). When the first part holds math, `peek.js` posts it after KaTeX.
+    pub notify: bool,
 }
 
 /// A rendered notebook and the output images its HTML links.
@@ -109,47 +114,252 @@ pub fn render_notebook(json: &str, opts: &Options) -> Result<String, Error> {
 /// [`Rendered::images`] when `opts.image_base` is set.
 pub fn render(json: &str, opts: &Options) -> Result<Rendered, Error> {
     let nb: Notebook = serde_json::from_str(json).map_err(Error::Parse)?;
-    Ok(render_parsed(&nb, opts))
+    let title = opts.title.as_deref().unwrap_or("Notebook");
+    Ok(Stream::new(cells(nb, opts), "nb", title, opts).into_rendered())
 }
 
-/// Largest part of a text file that Peek shows. Highlighting takes about
-/// 120–250 ms per MB, depending on the grammar.
-const TEXT_LIMIT: usize = 1 << 20;
-
-/// Render any file Peek shows: a notebook, Markdown, or other text (code,
-/// data, logs). `name`, the file name, picks the renderer and the grammar,
-/// and is the title unless `opts.title` is set.
+/// Like [`render_stream`], but all parts at once.
 pub fn render_file(name: &str, bytes: &[u8], opts: &Options) -> Result<Rendered, Error> {
-    let opts = &Options { title: opts.title.clone().or_else(|| Some(name.to_string())), ..opts.clone() };
+    render_stream(name, bytes, opts).map(Stream::into_rendered)
+}
+
+/// Largest part of a text file that Peek shows: a safety limit for memory.
+/// The text is held whole while its parts render; WebKit needs about 3 MB
+/// per MB of plain text (see `highlight::COLOURS` for colours).
+const TEXT_LIMIT: usize = 128 << 20;
+
+/// Largest Markdown file that is rendered as a document. Its rendering
+/// does not come in parts, so a larger file shows as highlighted Markdown
+/// source, which does.
+const MARKDOWN_LIMIT: usize = 4 << 20;
+
+/// Render any file Peek shows, in parts: a notebook, Markdown, or other
+/// text (code, data, logs). `name`, the file name, picks the renderer and
+/// the grammar, and is the title unless `opts.title` is set. Errors (not a
+/// notebook, binary) come here; the parts cannot fail.
+pub fn render_stream(name: &str, bytes: &[u8], opts: &Options) -> Result<Stream, Error> {
+    let title = opts.title.as_deref().unwrap_or(name);
     let ext = name.rsplit_once('.').map_or("", |(_, e)| e).to_ascii_lowercase();
     if ext == "ipynb" {
-        return render(&String::from_utf8_lossy(bytes), opts);
+        let nb: Notebook = serde_json::from_str(&String::from_utf8_lossy(bytes)).map_err(Error::Parse)?;
+        return Ok(Stream::new(cells(nb, opts), "nb", title, opts));
     }
     let shown = &bytes[..bytes.len().min(TEXT_LIMIT)];
     let text = decode(shown).ok_or(Error::Binary)?;
-    let mut math = false;
-    let (layout, mut body) = match ext.as_str() {
-        "md" | "markdown" | "mdown" | "mkd" | "mdx" | "rmd" | "qmd" => {
-            let (front, text) = match markdown::front_matter(&text) {
-                Some((lang, front, rest)) => (highlight::code_block(front, lang), rest),
-                None => (String::new(), text.as_str()),
-            };
-            let html = markdown::to_html(text, &mut math, opts.remote_images, &mut |_| None);
-            ("nb", format!(r#"<div class="md">{front}{html}</div>"#))
-        }
-        _ => ("code", highlight::file_block(&text, name)),
-    };
+    let markdown = matches!(ext.as_str(), "md" | "markdown" | "mdown" | "mkd" | "mdx" | "rmd" | "qmd");
+    if markdown && text.len() <= MARKDOWN_LIMIT {
+        let (front, rest) = match markdown::front_matter(&text) {
+            Some((lang, front, rest)) => (highlight::code_block(front, lang), rest),
+            None => (String::new(), text.as_str()),
+        };
+        let mut math = false;
+        let html = markdown::to_html(rest, &mut math, opts.remote_images, &mut |_| None);
+        let body = Body::Whole(Some((format!(r#"<div class="md">{front}{html}</div>"#), math)));
+        return Ok(Stream::new(body, "nb", title, opts));
+    }
+    let mut stream = Stream::new(Body::Text(highlight::file_stream(text, name)), "code", title, opts);
     if shown.len() < bytes.len() {
         let mb = |n: usize| n as f64 / f64::from(1 << 20);
-        let _ = write!(body, r#"<p class="note">Showing the first {:.1} MB of {:.1} MB.</p>"#, mb(shown.len()), mb(bytes.len()));
+        stream.note = Some(format!("Showing the first {:.0} MB of {:.0} MB.", mb(shown.len()), mb(bytes.len())));
     }
-    Ok(Rendered { html: document(&body, opts, math, layout), images: Vec::new() })
+    Ok(stream)
 }
 
-/// A text file as a highlighted `<pre>`, with no size limit. For the
-/// benchmark (`examples/bench.rs`).
-pub fn highlight_file(name: &str, text: &str) -> String {
-    highlight::file_block(text, name)
+/// A document in parts, in order, so that the start of a large file shows
+/// before the rest is done. The first part holds the document's head and
+/// its first screen; joined, the parts are the whole document. Each
+/// [`Iterator::next`] call does the work for its part (CPU-bound, parallel).
+pub struct Stream {
+    body: Body,
+    /// The start of the document; sent with the first part.
+    head: Option<String>,
+    nonce: String,
+    layout: &'static str,
+    asset_base: Option<String>,
+    notify: bool,
+    math: bool,
+    ended: bool,
+    /// Shown at the end of a text file: it was cut at `TEXT_LIMIT`.
+    note: Option<String>,
+}
+
+/// One part of a [`Stream`]: HTML, and the output images it links.
+#[derive(Debug)]
+pub struct Part {
+    pub html: String,
+    pub images: Vec<Image>,
+}
+
+enum Body {
+    /// A text file, highlighted in blocks; one part each.
+    Text(highlight::Stream),
+    /// Notebook cells, rendered in waves; one part each.
+    Cells(Cells),
+    /// One part, and whether it may hold TeX.
+    Whole(Option<(String, bool)>),
+}
+
+/// Ends the first part (`Options::notify`). Posts "parsed" at once, and
+/// "shown" after the next rendering update, once the first screen is
+/// painted: the parser adds parts to the page without laying it out.
+const SHOWN_JS: &str = "(m => { m?.postMessage(\"parsed\"); \
+requestAnimationFrame(() => setTimeout(() => m?.postMessage(\"shown\"))) \
+})(window.webkit?.messageHandlers?.peek)";
+
+/// Rows of code that the first part of a text file holds at least: more
+/// than a screen (48 rows at Quick Look's 1000 px).
+const FIRST_ROWS: usize = 60;
+/// Height of a row of code in a file, in px (`main.code pre.hl`: 13px × 1.6).
+const ROW_PX: f64 = 20.8;
+
+impl Stream {
+    fn new(body: Body, layout: &'static str, title: &str, opts: &Options) -> Stream {
+        let nonce = nonce();
+        let head = head(title, opts, &nonce, layout);
+        let (asset_base, notify) = (opts.asset_base.clone(), opts.notify);
+        Stream { body, head: Some(head), nonce, layout, asset_base, notify, math: false, ended: false, note: None }
+    }
+
+    /// All parts as one document.
+    pub fn into_rendered(self) -> Rendered {
+        let mut rendered = Rendered { html: String::new(), images: Vec::new() };
+        for part in self {
+            rendered.html.push_str(&part.html);
+            rendered.images.extend(part.images);
+        }
+        rendered
+    }
+
+    /// The end of the document: KaTeX when a part may hold math. It loads
+    /// last, so it typesets once all parts are in.
+    fn tail(&self) -> String {
+        let mut tail = String::new();
+        if let Some(note) = &self.note {
+            let _ = write!(tail, r#"<span class="part note">{}</span>"#, escape(note));
+        }
+        tail.push_str(if self.layout == "code" { "</pre></main>" } else { "</main>" });
+        if let (Some(base), true) = (&self.asset_base, self.math) {
+            let (base, nonce) = (escape(base), &self.nonce);
+            let _ = write!(
+                tail,
+                r#"
+<link rel="stylesheet" href="{base}katex/katex.min.css">
+<script defer nonce="{nonce}" src="{base}katex/katex.min.js"></script>
+<script defer nonce="{nonce}" src="{base}katex/contrib/auto-render.min.js"></script>
+<script defer nonce="{nonce}" src="{base}peek.js"></script>"#
+            );
+        }
+        tail.push_str("</body></html>\n");
+        tail
+    }
+}
+
+impl Iterator for Stream {
+    type Item = Part;
+
+    fn next(&mut self) -> Option<Part> {
+        if self.ended {
+            return None;
+        }
+        let first = self.head.is_some();
+        let mut html = self.head.take().unwrap_or_default();
+        let (mut images, mut math) = (Vec::new(), false);
+        let more = match &mut self.body {
+            Body::Text(text) => {
+                let mut rows = 0;
+                while let Some(block) = text.next() {
+                    // Off-screen parts skip layout; the height is exact
+                    // for code, an estimate for wrapped text.
+                    let class = match block.kind {
+                        Kind::Code => "part",
+                        Kind::Long => "part long",
+                        Kind::Note => "part note",
+                    };
+                    let height = (block.rows as f64 * ROW_PX).ceil();
+                    let _ = write!(
+                        html,
+                        r#"<span class="{class}" style="contain-intrinsic-size:auto 0px auto {height}px">{}</span>"#,
+                        block.html
+                    );
+                    rows += block.rows;
+                    if !first || rows >= FIRST_ROWS {
+                        break;
+                    }
+                }
+                rows > 0
+            }
+            Body::Cells(cells) => cells.next(&mut html, &mut math, &mut images),
+            Body::Whole(whole) => match whole.take() {
+                Some((body, m)) => {
+                    html.push_str(&body);
+                    math = m;
+                    true
+                }
+                None => false,
+            },
+        };
+        self.math |= math;
+        if first && self.notify && !math {
+            let _ = write!(html, r#"<script nonce="{}">{SHOWN_JS}</script>"#, self.nonce);
+        }
+        if !more {
+            self.ended = true;
+            html.push_str(&self.tail());
+        }
+        Some(Part { html, images })
+    }
+}
+
+/// Notebook cells, rendered in waves. The cells of a wave render in
+/// parallel; nearly all the time goes to highlighting.
+struct Cells {
+    nb: Notebook,
+    lang: String,
+    next: usize,
+    remote_images: bool,
+    image_base: Option<String>,
+}
+
+/// Estimated height of the first wave of cells, in px: a screen and more.
+const FIRST_PX: usize = 2000;
+/// Estimated height of a later wave.
+const WAVE_PX: usize = 40_000;
+
+fn cells(nb: Notebook, opts: &Options) -> Body {
+    let lang = notebook_language(&nb);
+    let (remote_images, image_base) = (opts.remote_images, opts.image_base.clone());
+    Body::Cells(Cells { nb, lang, next: 0, remote_images, image_base })
+}
+
+impl Cells {
+    /// Render the next wave into `out`. False when no cells are left.
+    fn next(&mut self, out: &mut String, math: &mut bool, images: &mut Vec<Image>) -> bool {
+        let cells = &self.nb.cells;
+        let (start, mut end, mut height) = (self.next, self.next, 0);
+        let budget = if start == 0 { FIRST_PX } else { WAVE_PX };
+        while end < cells.len() && (end == start || height < budget) {
+            height += estimate_height(&cells[end]);
+            end += 1;
+        }
+        self.next = end;
+        let ctx = Ctx { lang: &self.lang, remote_images: self.remote_images, image_base: self.image_base.as_deref() };
+        let rendered: Vec<(String, Found)> = cells[start..end]
+            .par_iter()
+            .enumerate()
+            .map(|(i, cell)| {
+                let (mut html, mut found) = (String::new(), Found { cell: start + i, ..Found::default() });
+                render_cell(&mut html, &mut found, cell, &ctx);
+                (html, found)
+            })
+            .collect();
+        out.reserve(rendered.iter().map(|(h, _)| h.len()).sum());
+        for (html, found) in rendered {
+            out.push_str(&html);
+            *math |= found.math;
+            images.extend(found.images);
+        }
+        end > start
+    }
 }
 
 /// Text from UTF-8 (with or without a byte order mark) or UTF-16 with a
@@ -174,30 +384,6 @@ fn decode(bytes: &[u8]) -> Option<String> {
         Err(e) if e.error_len().is_none() => String::from_utf8_lossy(&bytes[..e.valid_up_to()]).into_owned(),
         Err(_) => bytes.iter().map(|&b| char::from(b)).collect(),
     })
-}
-
-/// Cells render in parallel; nearly all the time goes to highlighting.
-fn render_parsed(nb: &Notebook, opts: &Options) -> Rendered {
-    let lang = notebook_language(nb);
-    let ctx = Ctx { lang: &lang, remote_images: opts.remote_images, image_base: opts.image_base.as_deref() };
-    let cells: Vec<(String, Found)> = nb
-        .cells
-        .par_iter()
-        .enumerate()
-        .map(|(i, cell)| {
-            let (mut html, mut found) = (String::new(), Found { cell: i, ..Found::default() });
-            render_cell(&mut html, &mut found, cell, &ctx);
-            (html, found)
-        })
-        .collect();
-    let mut body = String::with_capacity(cells.iter().map(|(h, _)| h.len()).sum());
-    let (mut math, mut images) = (false, Vec::new());
-    for (html, found) in cells {
-        body.push_str(&html);
-        math |= found.math;
-        images.extend(found.images);
-    }
-    Rendered { html: document(&body, opts, math, "nb"), images }
 }
 
 fn notebook_language(nb: &Notebook) -> String {
@@ -256,7 +442,7 @@ fn render_cell(out: &mut String, found: &mut Found, cell: &Cell, ctx: &Ctx) {
                         joined.push_str(text);
                         i += 1;
                     }
-                    render_stream(out, name, &joined);
+                    render_stream_output(out, name, &joined);
                 } else {
                     render_output(out, found, ctx, &outputs[i]);
                     i += 1;
@@ -274,7 +460,7 @@ fn prompt_count(n: Option<u64>) -> String {
 
 fn render_output(out: &mut String, found: &mut Found, ctx: &Ctx, output: &Output) {
     match output {
-        Output::Stream { name, text } => render_stream(out, name, text),
+        Output::Stream { name, text } => render_stream_output(out, name, text),
         Output::ExecuteResult { data, metadata, execution_count } => {
             let _ = write!(
                 out,
@@ -305,7 +491,7 @@ fn render_output(out: &mut String, found: &mut Found, ctx: &Ctx, output: &Output
     }
 }
 
-fn render_stream(out: &mut String, name: &StreamName, text: &str) {
+fn render_stream_output(out: &mut String, name: &StreamName, text: &str) {
     let class = match name {
         StreamName::Stdout | StreamName::Other => "stdout",
         StreamName::Stderr => "stderr",
@@ -550,26 +736,16 @@ fn latex_as_display(tex: &str) -> String {
     }
 }
 
-/// KaTeX loads only when `math` is set: it is the only script. `layout` is
-/// the class of `<main>`: `nb` (a column of cells or Markdown) or `code`
-/// (a whole file, without a frame).
-fn document(body: &str, opts: &Options, math: bool, layout: &str) -> String {
-    let nonce = nonce();
-    let title = escape(opts.title.as_deref().unwrap_or("Notebook"));
-    let mut head = String::new();
+/// The start of a document, up to its first part. `layout` is the class of
+/// `<main>`: `nb` (a column of cells or Markdown) or `code` (a whole file,
+/// without a frame). Scripts and their styles come in the tail
+/// ([`Stream::tail`]): only then is it known whether a part holds math.
+fn head(title: &str, opts: &Options, nonce: &str, layout: &str) -> String {
+    let title = escape(title);
     // Hosts serve assets from a custom scheme (peek://); allow it by name.
     let assets = opts.asset_base.as_deref().map(escape).unwrap_or_default();
     let remote = if opts.remote_images { " https:" } else { "" };
-    if let (Some(base), true) = (&opts.asset_base, math) {
-        let base = escape(base);
-        let _ = write!(
-            head,
-            r#"<link rel="stylesheet" href="{base}katex/katex.min.css">
-<script defer nonce="{nonce}" src="{base}katex/katex.min.js"></script>
-<script defer nonce="{nonce}" src="{base}katex/contrib/auto-render.min.js"></script>
-<script defer nonce="{nonce}" src="{base}peek.js"></script>"#
-        );
-    }
+    let pre = if layout == "code" { r#"<pre class="hl">"# } else { "" };
     format!(
         r#"<!doctype html>
 <html><head><meta charset="utf-8">
@@ -577,11 +753,9 @@ fn document(body: &str, opts: &Options, math: bool, layout: &str) -> String {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <title>{title}</title>
-{head}
 <style>{BASE_CSS}</style>
 </head><body><main class="{layout}">
-{body}</main></body></html>
-"#
+{pre}"#
     )
 }
 

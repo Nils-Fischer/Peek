@@ -48,10 +48,20 @@ pre, code { font: 12.5px/1.45 ui-monospace, "SF Mono", Menlo, monospace; }
 /* render_file: a whole code file, on the page itself, without a frame. */
 main.code { padding: 28px 32px 40px; }
 main.code pre.hl {
-  padding: 0; background: none; border: 0; border-radius: 0;
+  padding: 0; background: none; border: 0; border-radius: 0; overflow: visible;
   font-size: 13px; line-height: 1.6; tab-size: 4;
 }
-main.code .note { margin: 24px 0 0; }
+/* The file comes in parts (lib.rs `Stream`); off-screen parts skip layout
+   and paint. A part is as wide as its longest line, so that its paint
+   containment clips nothing; the page scrolls sideways. */
+main.code .part { display: block; width: max-content; min-width: 100%; content-visibility: auto; }
+/* Part of a line too long to highlight (minified code): plain, wrapped. */
+main.code .part.long { width: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+/* A note in a file: the colours end, or the file was cut. Not copied. */
+main.code .part.note {
+  margin: 12px 0; white-space: normal; -webkit-user-select: none; user-select: none;
+  color: var(--muted); font: 13px/1.55 -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;
+}
 /* Highlight classes from highlight.rs: comment, string, number/constant,
    keyword, function, type, variable, tag, heading, inserted, deleted. */
 .hl .c { color: var(--hl-c); } .hl .s { color: var(--hl-s); } .hl .n { color: var(--hl-n); }
@@ -82,8 +92,6 @@ main.code .note { margin: 24px 0 0; }
   color: var(--muted); font-size: 13px;
 }
 .img-blocked::before { content: "\1F5BC\FE0E  "; }
-/* render_file: a text file cut at TEXT_LIMIT. */
-.note { color: var(--muted); font-size: 13px; }
 .md code { background: var(--code-bg); padding: .1em .35em; border-radius: 4px; }
 .md pre code { background: none; padding: 0; }
 .md blockquote { margin: 0; padding: 0 1em; color: var(--muted); border-left: .25em solid var(--border); }

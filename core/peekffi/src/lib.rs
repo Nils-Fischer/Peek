@@ -54,6 +54,7 @@ pub unsafe extern "C" fn peek_render_file(
             image_base: unsafe { opt_string(image_base) },
             title: None,
             remote_images,
+            notify: false,
         };
         nbhtml::render_file(&name, bytes, &opts).map_err(|e| e.to_string())
     }));

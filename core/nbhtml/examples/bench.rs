@@ -16,10 +16,11 @@
 //!   part ends at top level. Only for languages with such a block.
 //! - `literal`: one comment or string over all copies but the first.
 //!
-//! Columns: `load` is the first highlight of the sample in this process
-//! (grammar compile, as in a new Quick Look process). `first` is the first
-//! 64 KB, which incremental rendering shows first. `total` is the whole
-//! input; `MB/s` is its speed.
+//! Columns, on the streaming path that Quick Look uses (`render_stream`):
+//! `load` is the first render of the sample in this process (grammar
+//! compile, as in a new Quick Look process). `first` is the time to the
+//! first part, which Quick Look shows at once. `total` is the time to the
+//! last part; `MB/s` is its speed. `parts` is the number of parts.
 
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -34,7 +35,6 @@ const DEFAULT_SET: &[&str] = &[
     "test.json", "example.yaml",
 ];
 const SHAPES: &[&str] = &["plain", "dense", "nested", "literal"];
-const FIRST: usize = 64 << 10;
 
 struct Args {
     samples: Vec<String>,
@@ -49,14 +49,14 @@ fn main() {
     if let Some(dir) = &args.write {
         std::fs::create_dir_all(dir).expect("create --write folder");
     }
-    println!("{:<28} {:<8} {:>6} {:>8} {:>8} {:>9} {:>7}", "sample", "shape", "size", "load ms", "first ms", "total ms", "MB/s");
+    println!("{:<28} {:<8} {:>6} {:>8} {:>8} {:>9} {:>7} {:>6}", "sample", "shape", "size", "load ms", "first ms", "total ms", "MB/s", "parts");
     for name in &args.samples {
         let path = Path::new(SAMPLES).join(name);
         let Ok(sample) = std::fs::read_to_string(&path) else {
             eprintln!("{name}: not found or not UTF-8");
             continue;
         };
-        let load = time(|| nbhtml::highlight_file(name, &sample)).0;
+        let load = time(|| nbhtml::render_file(name, sample.as_bytes(), &options())).0;
         for shape in &args.shapes {
             for &size in &args.sizes {
                 let Some(input) = make(&sample, name, shape, size) else { continue };
@@ -64,12 +64,14 @@ fn main() {
                     let file = dir.join(format!("{}-{shape}-{}{}", stem(name), label(size), ext_suffix(name)));
                     std::fs::write(&file, &input).expect("write input");
                 }
-                let first = &input[..line_end(&input, FIRST)];
-                let first_ms = best(args.runs, || nbhtml::highlight_file(name, first));
-                let total_ms = best(args.runs, || nbhtml::highlight_file(name, &input));
+                let (mut first_ms, mut total_ms, mut parts) = (f64::INFINITY, f64::INFINITY, 0);
+                for _ in 0..args.runs {
+                    let (first, total, count) = stream(name, &input);
+                    (first_ms, total_ms, parts) = (first_ms.min(first), total_ms.min(total), count);
+                }
                 let mbps = input.len() as f64 / f64::from(1 << 20) / (total_ms / 1000.0);
                 println!(
-                    "{name:<28} {shape:<8} {:>6} {load:>8.1} {first_ms:>8.1} {total_ms:>9.1} {mbps:>7.2}",
+                    "{name:<28} {shape:<8} {:>6} {load:>8.1} {first_ms:>8.1} {total_ms:>9.1} {mbps:>7.2} {parts:>6}",
                     label(input.len())
                 );
             }
@@ -77,6 +79,25 @@ fn main() {
     }
 }
 
+/// As in Quick Look.
+fn options() -> nbhtml::Options {
+    nbhtml::Options {
+        asset_base: Some("peek://local/_peek/".into()),
+        image_base: Some("peek://local/_img/".into()),
+        notify: true,
+        ..Default::default()
+    }
+}
+
+/// Times to the first part and to the last, in ms, and the part count.
+fn stream(name: &str, input: &str) -> (f64, f64, usize) {
+    let start = Instant::now();
+    let mut parts = nbhtml::render_stream(name, input.as_bytes(), &options()).expect("renders");
+    let first = parts.next();
+    let first_ms = start.elapsed().as_secs_f64() * 1000.0;
+    let count = usize::from(first.is_some()) + parts.count();
+    (first_ms, start.elapsed().as_secs_f64() * 1000.0, count)
+}
 /// Copies of `sample` in `shape`, to at least `size` bytes. `None`: the
 /// shape does not apply to this language.
 fn make(sample: &str, name: &str, shape: &str, size: usize) -> Option<String> {
@@ -163,24 +184,12 @@ fn ext_suffix(name: &str) -> String {
     name.rsplit_once('.').map_or(String::new(), |(_, e)| format!(".{e}"))
 }
 
-/// End of the line at or after byte `at`.
-fn line_end(s: &str, at: usize) -> usize {
-    if at >= s.len() {
-        return s.len();
-    }
-    s[at..].find('\n').map_or(s.len(), |i| at + i + 1)
-}
-
 fn time<T>(f: impl FnOnce() -> T) -> (f64, T) {
     let start = Instant::now();
     let out = f();
     (start.elapsed().as_secs_f64() * 1000.0, out)
 }
 
-/// Fastest of `runs` runs, in ms.
-fn best<T>(runs: usize, mut f: impl FnMut() -> T) -> f64 {
-    (0..runs).map(|_| time(&mut f).0).fold(f64::INFINITY, f64::min)
-}
 
 fn label(bytes: usize) -> String {
     let mb = bytes as f64 / f64::from(1 << 20);

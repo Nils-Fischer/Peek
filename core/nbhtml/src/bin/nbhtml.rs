@@ -26,6 +26,7 @@ fn main() -> ExitCode {
         title: None,
         remote_images: true,
         image_base: None,
+        notify: false,
     };
 
     let name = Path::new(&input).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();

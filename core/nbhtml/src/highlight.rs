@@ -2,7 +2,13 @@
 //! most one `<span>` with a one-letter class (see the `.hl` rules in
 //! `notebook.css`). syntect's own HTML generator nests one span per scope,
 //! which made the code markup about 20 times larger than the code.
+//!
+//! Text is highlighted in blocks, in order ([`Engine`]), so that a large file
+//! can show its start before the rest is done. The colours are the same as
+//! one serial pass: the parse state carries over from block to block.
 
+use std::collections::VecDeque;
+use std::ops::Range;
 use std::sync::LazyLock;
 
 use rayon::prelude::*;
@@ -69,42 +75,54 @@ fn class_of(stack: &ScopeStack) -> &'static str {
     ""
 }
 
-/// Big cells are split into chunks of about this many bytes, so that one
-/// long cell does not keep the other threads waiting.
-const CHUNK: usize = 4096;
+/// Longest line that is highlighted, in bytes. Minified files are one long
+/// line, which no block boundary splits: 1 MB of minified JavaScript takes
+/// about 4 s. Editors stop at a similar limit (VS Code: 20,000). A longer
+/// line is plain text; the lines around it keep their colours.
+const LONG_LINE: usize = 20_000;
 
-/// Parser state at a chunk boundary.
-type State = (ParseState, ScopeStack);
+/// The first block: the first screens, highlighted at once. At most this
+/// many lines and bytes, so that its time does not grow with the file.
+const FIRST_LINES: usize = 120;
+const FIRST: usize = 16 << 10;
+/// Later blocks of a file. Each is one part of the page.
+const CHUNK: usize = 32 << 10;
+/// Blocks per wave, per thread. Several, so that threads that finish early
+/// (or run on efficiency cores) take more of them.
+const WAVE: usize = 4;
+/// Blocks of a notebook cell or Markdown code block. Small, so that one
+/// long cell does not keep the other threads waiting.
+const CELL_CHUNK: usize = 8 << 10;
+/// Lines between two marks (see `run`).
+const MARK: usize = 16;
+/// Bytes of a file that are highlighted; the rest is plain text. In WebKit,
+/// highlighted code takes about 60 MB of memory per MB (a span and a text
+/// node per token), plain text about 3 MB.
+const COLOURS: usize = 4 << 20;
+/// Characters per row of wrapped long-line text, for its estimated height.
+const WRAP: usize = 110;
 
 /// Highlighted `<pre>` block. Unknown languages fall back to plain text.
 pub fn code_block(code: &str, lang: &str) -> String {
-    let token = syntax_token(lang);
-    let found = token.as_deref().and_then(|t| {
-        let pick = |ss: &'static SyntaxSet| ss.find_syntax_by_token(t).map(|s| (s, ss));
-        pick(&SYNTAXES).or_else(|| pick(&EXTRA))
-    });
-    let body = match found {
+    let grammar = syntax_token(lang).and_then(|t| by_token(&t));
+    let body = match grammar {
         // IPython: Jupyter's Python cells are IPython, with magics.
-        Some((syntax, ss)) if syntax.name == "Python" => ipython(code, syntax, ss),
-        Some((syntax, ss)) => highlight(code, syntax, ss, false),
-        None => None,
+        Some(g) if g.syntax.name == "Python" => ipython(code, g),
+        Some(g) => highlight(code, g),
+        None => escape(code),
     };
-    pre(body, code)
+    format!(r#"<pre class="hl"><code>{body}</code></pre>"#)
 }
 
-/// Longest line that is highlighted, in bytes. Minified files are one long
-/// line, which no chunk boundary splits: 1 MB of minified JavaScript takes
-/// about 4 s. Editors stop at a similar limit (VS Code: 20,000).
-const LONG_LINE: usize = 20_000;
-
-/// A whole file as a highlighted `<pre>`. The grammar comes from the file
+/// A whole file, highlighted in blocks. The grammar comes from the file
 /// extension, then the whole name (`Makefile`), then the first line
-/// (`#!/bin/sh`). Unknown files, and files with a very long line, are plain
-/// text.
-pub fn file_block(code: &str, name: &str) -> String {
-    if code.split('\n').any(|line| line.len() > LONG_LINE) {
-        return pre(None, code);
-    }
+/// (`#!/bin/sh`). Unknown files are plain text.
+pub(crate) fn file_stream(text: String, name: &str) -> Stream {
+    let engine = Engine::new(file_grammar(&text, name), FIRST, CHUNK, COLOURS);
+    Stream { text, engine }
+}
+
+fn file_grammar(code: &str, name: &str) -> Option<Grammar> {
     let ext = name.rsplit_once('.').map_or(name, |(_, e)| e).to_ascii_lowercase();
     // Extensions without a grammar of their own: the closest one.
     let ext = match ext.as_str() {
@@ -117,13 +135,19 @@ pub fn file_block(code: &str, name: &str) -> String {
     };
     let first = code.lines().next().unwrap_or("");
     type Find<'a> = &'a dyn Fn(&'static SyntaxSet) -> Option<&'static SyntaxReference>;
-    let in_sets = |find: Find| [&*SYNTAXES, &*EXTRA].into_iter().find_map(|ss| find(ss).map(|s| (s, ss)));
-    let found = preferred(ext, name)
+    let in_sets = |find: Find| {
+        [&*SYNTAXES, &*EXTRA].into_iter().find_map(|ss| find(ss).map(|syntax| Grammar { syntax, ss, ipython: false }))
+    };
+    preferred(ext, name)
         .and_then(|grammar| in_sets(&|ss| ss.find_syntax_by_name(grammar)))
         .or_else(|| in_sets(&|ss| ss.find_syntax_by_extension(ext)))
         .or_else(|| in_sets(&|ss| ss.find_syntax_by_extension(name)))
-        .or_else(|| in_sets(&|ss| ss.find_syntax_by_first_line(first)));
-    pre(found.and_then(|(syntax, ss)| highlight(code, syntax, ss, false)), code)
+        .or_else(|| in_sets(&|ss| ss.find_syntax_by_first_line(first)))
+}
+
+fn by_token(token: &str) -> Option<Grammar> {
+    let pick = |ss: &'static SyntaxSet| ss.find_syntax_by_token(token).map(|syntax| Grammar { syntax, ss, ipython: false });
+    pick(&SYNTAXES).or_else(|| pick(&EXTRA))
 }
 
 /// Grammar names for files that the extension search gets wrong. For an
@@ -144,17 +168,13 @@ fn preferred(ext: &str, name: &str) -> Option<&'static str> {
     })
 }
 
-fn pre(body: Option<String>, code: &str) -> String {
-    let body = body.unwrap_or_else(|| escape(code));
-    format!(r#"<pre class="hl"><code>{body}</code></pre>"#)
-}
-
 /// Python with IPython magics. A cell magic on the first line (`%%bash`,
 /// `%%html`, `%%writefile x.sql`, …) sets the language of the rest of the
-/// cell. Line magics and `!` shell lines are handled in `run_into`.
-fn ipython(code: &str, python: &SyntaxReference, ss: &SyntaxSet) -> Option<String> {
+/// cell. Line magics and `!` shell lines are handled in `run`.
+fn ipython(code: &str, python: Grammar) -> String {
+    let python = Grammar { ipython: true, ..python };
     let Some(rest) = code.strip_prefix("%%") else {
-        return highlight(code, python, ss, true);
+        return highlight(code, python);
     };
     let (header, body) = rest.split_once('\n').unwrap_or((rest, ""));
     let (name, args) = header.split_once(char::is_whitespace).unwrap_or((header, ""));
@@ -182,23 +202,17 @@ fn ipython(code: &str, python: &SyntaxReference, ss: &SyntaxSet) -> Option<Strin
     out.push_str("</span>");
     escape_into(&mut out, &header[name.len()..]);
     if body.is_empty() && !code.ends_with('\n') {
-        return Some(out);
+        return out;
     }
     out.push('\n');
-    let found = (token != "python")
-        .then(|| syntax_token(token))
-        .flatten()
-        .and_then(|t| {
-            let pick = |ss: &'static SyntaxSet| ss.find_syntax_by_token(&t).map(|s| (s, ss));
-            pick(&SYNTAXES).or_else(|| pick(&EXTRA))
-        });
+    let found = (token != "python").then(|| syntax_token(token)).flatten().and_then(|t| by_token(&t));
     let body_html = match found {
-        Some((syntax, ss)) => highlight(body, syntax, ss, false),
-        None if token == "python" => highlight(body, python, ss, true),
-        None => Some(escape(body)),
+        Some(g) => highlight(body, g),
+        None if token == "python" => highlight(body, python),
+        None => escape(body),
     };
-    out.push_str(&body_html?);
-    Some(out)
+    out.push_str(&body_html);
+    out
 }
 
 /// Syntax token for a kernel language or a fence info string, such as
@@ -222,115 +236,298 @@ fn syntax_token(lang: &str) -> Option<String> {
     Some(token.to_string())
 }
 
-/// Each chunk after the first starts from `top_level`: the state after a
-/// blank line. If the chunk before it did not end in that state (for
-/// example, inside a string that spans a blank line), it is done again from
-/// the real state, so the result is the same as one serial pass.
+/// All of `code`, highlighted. Long lines are plain text.
+fn highlight(code: &str, grammar: Grammar) -> String {
+    let mut engine = Engine::new(Some(grammar), CELL_CHUNK, CELL_CHUNK, usize::MAX);
+    let mut out = String::with_capacity(code.len() * 2);
+    while let Some(block) = engine.next(code) {
+        out.push_str(&block.html);
+    }
+    out
+}
+
+/// A grammar and how to apply it.
+#[derive(Clone, Copy)]
+struct Grammar {
+    syntax: &'static SyntaxReference,
+    ss: &'static SyntaxSet,
+    /// Jupyter's Python: `%magic` and `!shell` lines (see `run`).
+    ipython: bool,
+}
+
+/// Parser state between two lines.
+#[derive(Clone, PartialEq, Eq)]
+struct State {
+    parse: ParseState,
+    stack: ScopeStack,
+}
+
+impl State {
+    fn new(syntax: &SyntaxReference) -> State {
+        State { parse: ParseState::new(syntax), stack: ScopeStack::new() }
+    }
+
+    /// Parse `line` and apply it to the scope stack, without output.
+    fn skip(&mut self, line: &str, ss: &SyntaxSet) -> Option<()> {
+        for (_, op) in self.parse.parse_line(line, ss).ok()? {
+            self.stack.apply(&op).ok()?;
+        }
+        Some(())
+    }
+}
+
+/// Moves a value to another thread. `ParseState` is not `Send` only because
+/// a context with backreferences keeps an onig `Region`: two heap arrays
+/// that it owns and frees itself, with no thread-local state, so moving it
+/// is safe. Nothing in it is shared.
+struct Sent<T>(T);
+// SAFETY: see above; `State` and `Spec` own all their data.
+unsafe impl Send for Sent<State> {}
+// SAFETY: as above.
+unsafe impl Send for Sent<Spec> {}
+
+/// One block of highlighted HTML.
+pub(crate) struct Block {
+    pub html: String,
+    /// Rows the block shows, for its estimated height.
+    pub rows: usize,
+    pub kind: Kind,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Kind {
+    Code,
+    /// Part of a line longer than `LONG_LINE`: plain text that wraps.
+    Long,
+    /// A note to the reader: the colours end here (`COLOURS`).
+    Note,
+}
+
+/// A text that owns its [`Engine`].
+pub(crate) struct Stream {
+    text: String,
+    engine: Engine,
+}
+
+impl Stream {
+    pub(crate) fn next(&mut self) -> Option<Block> {
+        self.engine.next(&self.text)
+    }
+}
+
+/// Highlights a text in blocks, in order, and carries the parse state from
+/// block to block.
 ///
-/// `ParseState` cannot move between threads, so each thread makes its own
-/// start state and reports only whether its chunk ended at top level.
-fn highlight(code: &str, syntax: &SyntaxReference, ss: &SyntaxSet, ipython: bool) -> Option<String> {
-    let new = || (ParseState::new(syntax), ScopeStack::new());
-    let top_level = || {
-        let mut state = new();
-        run_into(&mut String::new(), "\n", &mut state, ss, false).map(|_| state)
-    };
-    let run = |code: &str, state: State| run(code, state, ss, ipython);
-    let chunks = split(code);
-    if chunks.len() == 1 {
-        return run(code, new()).map(|(html, _)| html);
+/// The first block is done at once. After it, blocks come in waves, one per
+/// thread and more: each block of a wave is highlighted in parallel from a
+/// guess, the real state at the start of the wave. Then, in order, each
+/// guess is checked against the real state at the block's start. A wrong
+/// guess is done again from the real state, but only until the two runs
+/// meet at a mark (every `MARK` lines); from there on the guessed run is
+/// right. So the colours are the same as one serial pass.
+///
+/// Blocks are cut at lines that look like top level, after a blank line if
+/// possible, so that most guesses are right: in a file inside one open
+/// block (`namespace x {`), each such line is at the same depth.
+struct Engine {
+    /// `None`: plain text (no grammar, or the grammar failed).
+    grammar: Option<Grammar>,
+    /// Bytes done.
+    pos: usize,
+    /// Parser state at `pos`, with a grammar.
+    state: Option<State>,
+    first: usize,
+    chunk: usize,
+    /// Bytes after which the text is plain.
+    colours: usize,
+    done: VecDeque<Block>,
+}
+
+/// A block highlighted from a guessed start state.
+struct Spec {
+    html: String,
+    marks: Vec<Mark>,
+    end: State,
+}
+
+/// The run at a mark: the length of its HTML so far, and its state.
+struct Mark {
+    html: usize,
+    state: State,
+}
+
+impl Engine {
+    fn new(grammar: Option<Grammar>, first: usize, chunk: usize, colours: usize) -> Engine {
+        let state = grammar.map(|g| State::new(g.syntax));
+        Engine { grammar, pos: 0, state, first, chunk, colours, done: VecDeque::new() }
     }
 
-    let parallel: Vec<Option<(String, bool)>> = chunks
-        .par_iter()
-        .enumerate()
-        .map(|(i, chunk)| {
-            let start = if i == 0 { new() } else { top_level()? };
-            let (html, end) = run(chunk, start)?;
-            Some((html, end == top_level()?))
-        })
-        .collect();
+    fn next(&mut self, text: &str) -> Option<Block> {
+        if self.done.is_empty() && self.pos < text.len() {
+            self.fill(text);
+        }
+        self.done.pop_front()
+    }
 
-    let top = top_level()?;
-    let mut out = String::with_capacity(code.len() * 2);
-    // Real end state of the previous chunk, when it is not `top`.
-    let mut carry: Option<State> = None;
-    let last = chunks.len() - 1;
-    for (i, (chunk, done)) in chunks.iter().zip(parallel).enumerate() {
-        let (html, ends_top) = done?;
-        if let Some(start) = carry.take() {
-            let (html, end) = run(chunk, start)?;
-            out.push_str(&html);
-            carry = (end != top).then_some(end);
-        } else {
-            out.push_str(&html);
-            // The real end state matters only to a following chunk.
-            if !ends_top && i < last {
-                let start = if i == 0 { new() } else { top.clone() };
-                carry = Some(run(chunk, start)?.1);
+    fn fill(&mut self, text: &str) {
+        if self.grammar.is_some() && self.pos >= self.colours {
+            (self.grammar, self.state) = (None, None);
+            let mb = self.colours >> 20;
+            let html = format!("Colours end here, after {mb} MB: more would take too much memory. The rest is plain text.");
+            self.done.push_back(Block { html, rows: 2, kind: Kind::Note });
+        }
+        if line_at(text, self.pos).len() > LONG_LINE {
+            return self.long_line(text);
+        }
+        let (size, count) = if self.pos == 0 { (self.first, 1) } else { (self.chunk, WAVE * rayon::current_num_threads()) };
+        let mut ranges = Vec::with_capacity(count);
+        let mut at = self.pos;
+        while ranges.len() < count && at < text.len() && line_at(text, at).len() <= LONG_LINE {
+            let end = if at == 0 { first_cut(text, size) } else { cut(text, at, size) };
+            ranges.push(at..end);
+            at = end;
+        }
+        let highlighted = match (self.grammar, self.state.take()) {
+            (Some(g), Some(state)) => wave(text, &ranges, g, state),
+            _ => None,
+        };
+        let htmls = match highlighted {
+            Some((htmls, state)) => {
+                self.state = Some(state);
+                htmls
             }
+            None => {
+                self.grammar = None;
+                ranges.iter().map(|r| escape(&text[r.clone()])).collect()
+            }
+        };
+        for (html, r) in htmls.into_iter().zip(&ranges) {
+            self.done.push_back(Block { html, rows: rows(&text[r.clone()]), kind: Kind::Code });
+        }
+        self.pos = at;
+    }
+
+    /// A line too long to highlight, in blocks of plain text. The parser
+    /// sees an empty line instead, so the lines after keep their colours.
+    fn long_line(&mut self, text: &str) {
+        let mut rest = line_at(text, self.pos);
+        self.pos += rest.len();
+        while !rest.is_empty() {
+            let mut end = rest.len().min(self.chunk);
+            while !rest.is_char_boundary(end) {
+                end -= 1;
+            }
+            let (piece, after) = rest.split_at(end);
+            self.done.push_back(Block { html: escape(piece), rows: piece.len().div_ceil(WRAP), kind: Kind::Long });
+            rest = after;
+        }
+        if let (Some(g), Some(state)) = (self.grammar, &mut self.state)
+            && state.skip("\n", g.ss).is_none()
+        {
+            (self.grammar, self.state) = (None, None);
         }
     }
-    Some(out)
 }
 
-/// Cut before a non-indented line that follows a blank line, once a chunk
-/// has at least `CHUNK` bytes.
-fn split(code: &str) -> Vec<&str> {
-    if code.len() < 2 * CHUNK {
-        return vec![code];
+/// Highlight `ranges` of `text`, which follow each other, from `state`.
+/// Returns their HTML and the state at the end. See [`Engine`].
+fn wave(text: &str, ranges: &[Range<usize>], g: Grammar, mut state: State) -> Option<(Vec<String>, State)> {
+    let continued = |at: usize| g.ipython && after_continuation(text, at);
+    if let [r] = ranges {
+        let mut html = String::with_capacity(r.len() * 2);
+        run(&mut html, &text[r.clone()], &mut state, g, continued(r.start), |_, _| true)?;
+        return Some((vec![html], state));
     }
-    let mut chunks = Vec::new();
-    let (mut start, mut pos, mut prev_blank) = (0, 0, false);
-    for line in LinesWithEndings::from(code) {
-        let top_level = !line.starts_with(char::is_whitespace);
-        if pos - start >= CHUNK && prev_blank && top_level {
-            chunks.push(&code[start..pos]);
-            start = pos;
+    let guess = state.clone();
+    let starts: Vec<Sent<State>> = ranges.iter().map(|_| Sent(guess.clone())).collect();
+    let specs: Vec<Option<Sent<Spec>>> = ranges
+        .par_iter()
+        .zip(starts)
+        .map(|(r, Sent(start))| speculate(&text[r.clone()], start, g, continued(r.start)).map(Sent))
+        .collect();
+    let mut htmls = Vec::with_capacity(ranges.len());
+    for (r, spec) in ranges.iter().zip(specs) {
+        let Sent(spec) = spec?;
+        if state == guess {
+            htmls.push(spec.html);
+            state = spec.end;
+        } else {
+            htmls.push(fix(&text[r.clone()], &mut state, spec, g, continued(r.start))?);
         }
-        prev_blank = line.trim().is_empty();
-        pos += line.len();
     }
-    chunks.push(&code[start..]);
-    chunks
+    Some((htmls, state))
 }
 
-fn run(code: &str, mut state: State, ss: &SyntaxSet, ipython: bool) -> Option<(String, State)> {
-    let mut out = String::with_capacity(code.len() * 2);
-    run_into(&mut out, code, &mut state, ss, ipython)?;
-    Some((out, state))
+fn speculate(code: &str, mut state: State, g: Grammar, continued: bool) -> Option<Spec> {
+    let mut html = String::with_capacity(code.len() * 2);
+    let mut marks = Vec::new();
+    run(&mut html, code, &mut state, g, continued, |len, state| {
+        marks.push(Mark { html: len, state: state.clone() });
+        true
+    })?;
+    Some(Spec { html, marks, end: state })
 }
 
-/// `ipython`: treat `%magic` and `!shell` lines as IPython does, but only at
-/// top level, so a `%` inside a multi-line string stays part of the string.
-fn run_into(
-    out: &mut String, code: &str, (parse, stack): &mut State, ss: &SyntaxSet, ipython: bool,
+/// `spec` started from a wrong state; `state` is the real one. Highlight
+/// from `state` until both runs have the same state at a mark, then take
+/// the rest from `spec`. Marks fall on the same lines in both runs.
+fn fix(code: &str, state: &mut State, spec: Spec, g: Grammar, continued: bool) -> Option<String> {
+    let mut html = String::with_capacity(code.len() * 2);
+    let mut marks = spec.marks.iter();
+    let mut met = None;
+    run(&mut html, code, state, g, continued, |_, now| {
+        let mark = marks.next().expect("same marks in both runs");
+        if *now == mark.state {
+            met = Some(mark.html);
+        }
+        met.is_none()
+    })?;
+    if let Some(at) = met {
+        html.push_str(&spec.html[at..]);
+        *state = spec.end;
+    }
+    Some(html)
+}
+
+/// Highlights `code`, whole lines, from `state` into `out`. Every `MARK`
+/// lines it closes its spans and calls `mark(out.len(), state)`; it stops
+/// there when `mark` returns false. `continued`: the line before `code`
+/// ends in `\`.
+///
+/// IPython (`g.ipython`): `%magic` and `!shell` lines count only at top
+/// level, so a `%` inside a multi-line string stays part of the string.
+fn run(
+    out: &mut String, code: &str, state: &mut State, g: Grammar, mut continued: bool,
+    mut mark: impl FnMut(usize, &State) -> bool,
 ) -> Option<()> {
     let mut spans = Spans { out, open: "" };
-    let mut class = class_of(stack);
-    // After a `\` line continuation, a leading `%` is the modulo operator.
-    let mut continued = false;
-    for line in LinesWithEndings::from(code) {
+    let mut class = class_of(&state.stack);
+    for (n, line) in LinesWithEndings::from(code).enumerate() {
+        if n > 0 && n % MARK == 0 {
+            spans.close();
+            if !mark(spans.out.len(), state) {
+                return Some(());
+            }
+        }
+        // After a `\` line continuation, a leading `%` is the modulo operator.
         let continues = line.trim_end().ends_with('\\');
-        if ipython && !continued && stack.len() <= 1 && magic_line(&mut spans, line, ss) {
+        if g.ipython && !continued && state.stack.len() <= 1 && magic_line(&mut spans, line, g.ss) {
             continued = continues;
             // The Python parser sees an empty line instead, so its state
             // stays right for the lines after.
-            for (_, op) in parse.parse_line("\n", ss).ok()? {
-                stack.apply(&op).ok()?;
-            }
-            class = class_of(stack);
+            state.skip("\n", g.ss)?;
+            class = class_of(&state.stack);
             continue;
         }
         continued = continues;
         let mut pos = 0;
-        for (at, op) in parse.parse_line(line, ss).ok()? {
+        for (at, op) in state.parse.parse_line(line, g.ss).ok()? {
             if at > pos {
                 spans.push(&line[pos..at], class);
                 pos = at;
             }
-            stack.apply(&op).ok()?;
-            class = class_of(stack);
+            state.stack.apply(&op).ok()?;
+            class = class_of(&state.stack);
         }
         spans.push(&line[pos..], class);
     }
@@ -338,9 +535,71 @@ fn run_into(
     Some(())
 }
 
+/// The line that starts at `at`, with its line break.
+fn line_at(text: &str, at: usize) -> &str {
+    let rest = &text[at..];
+    rest.find('\n').map_or(rest, |i| &rest[..=i])
+}
+
+/// Whether the line before `at` ends in `\`.
+fn after_continuation(text: &str, at: usize) -> bool {
+    let before = &text[..at];
+    let before = before.strip_suffix('\n').unwrap_or(before);
+    before[before.rfind('\n').map_or(0, |i| i + 1)..].trim_end().ends_with('\\')
+}
+
+fn rows(text: &str) -> usize {
+    text.bytes().filter(|&b| b == b'\n').count() + usize::from(!text.ends_with('\n'))
+}
+
+/// End of a block that starts at `start` (not a long line): at least
+/// `size` bytes, then the next line that looks like top level (it starts
+/// with neither white space nor a closing bracket), best after a blank
+/// line; failing that, after `size * 1.5` bytes. Stops before a long line.
+fn cut(text: &str, start: usize, size: usize) -> usize {
+    let (mut pos, mut prev_blank, mut top_line) = (start, false, None);
+    while pos < text.len() {
+        let line = line_at(text, pos);
+        if pos > start {
+            if line.len() > LONG_LINE {
+                return pos;
+            }
+            if pos - start >= size {
+                let top = !line.starts_with(|c: char| c.is_whitespace() || matches!(c, '}' | ')' | ']'));
+                if top && prev_blank {
+                    return pos;
+                }
+                if top && top_line.is_none() {
+                    top_line = Some(pos);
+                }
+                if pos - start >= size + size / 2 {
+                    return top_line.unwrap_or(pos);
+                }
+            }
+        }
+        prev_blank = line.trim().is_empty();
+        pos += line.len();
+    }
+    text.len()
+}
+
+/// End of the first block: after `FIRST_LINES` lines or `size` bytes,
+/// whichever comes first. Stops before a long line.
+fn first_cut(text: &str, size: usize) -> usize {
+    let mut pos = 0;
+    for n in 0..FIRST_LINES {
+        let line = line_at(text, pos);
+        if pos >= text.len() || pos >= size || n > 0 && line.len() > LONG_LINE {
+            break;
+        }
+        pos += line.len();
+    }
+    pos
+}
+
 /// Writes an IPython line magic (`%matplotlib inline`, `x = %timeit f()`) or
 /// shell line (`!pip install x`, `files = !ls`). False if `line` is neither.
-fn magic_line(spans: &mut Spans, line: &str, ss: &SyntaxSet) -> bool {
+fn magic_line(spans: &mut Spans, line: &str, ss: &'static SyntaxSet) -> bool {
     let body = line.trim_start();
     let indent = &line[..line.len() - body.len()];
     // Optional assignment: `name =` or `a, b =`, but not `==`.
@@ -363,7 +622,9 @@ fn magic_line(spans: &mut Spans, line: &str, ss: &SyntaxSet) -> bool {
     spans.push(target, "");
     let one_line = |code: &str, token: &str| {
         let syntax = ss.find_syntax_by_token(token)?;
-        run(code, (ParseState::new(syntax), ScopeStack::new()), ss, false).map(|(html, _)| html)
+        let mut html = String::new();
+        let g = Grammar { syntax, ss, ipython: false };
+        run(&mut html, code, &mut State::new(syntax), g, false, |_, _| true).map(|_| html)
     };
     let (sigil_end, args_lang) = if let Some(rest) = command.strip_prefix('!') {
         (command.len() - rest.trim_start_matches('!').len(), Some("bash"))
@@ -415,5 +676,79 @@ impl Spans<'_> {
             self.out.push_str("</span>");
         }
         self.open = "";
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SAMPLES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/samples");
+
+    /// Each text byte with its class, so that HTML whose spans are cut in
+    /// other places compares equal.
+    fn colours(html: &str) -> Vec<(u8, u8)> {
+        let (mut out, mut class, mut rest) = (Vec::new(), b' ', html.as_bytes());
+        while let Some(&b) = rest.first() {
+            if let Some(after) = rest.strip_prefix(b"<span class=\"") {
+                class = after[0];
+                rest = &after[3..];
+            } else if let Some(after) = rest.strip_prefix(b"</span>") {
+                class = b' ';
+                rest = after;
+            } else {
+                out.push((b, class));
+                rest = &rest[1..];
+            }
+        }
+        out
+    }
+
+    fn serial(code: &str, g: Grammar) -> String {
+        let mut html = String::new();
+        run(&mut html, code, &mut State::new(g.syntax), g, false, |_, _| true).unwrap();
+        html
+    }
+
+    /// Small blocks, so that a short text has many waves.
+    fn in_blocks(code: &str, g: Grammar) -> String {
+        let mut engine = Engine::new(Some(g), 512, 1024, usize::MAX);
+        let mut html = String::new();
+        while let Some(block) = engine.next(code) {
+            html.push_str(&block.html);
+        }
+        html
+    }
+
+    fn sample(name: &str) -> String {
+        std::fs::read_to_string(format!("{SAMPLES}/{name}")).unwrap()
+    }
+
+    #[test]
+    fn blocks_have_the_colours_of_one_serial_pass() {
+        let cpp = sample("test.cpp");
+        let dense: String = cpp.lines().filter(|l| !l.trim().is_empty()).map(|l| format!("{l}\n")).collect();
+        let scss = sample("example.scss");
+        let py = sample("battest.py");
+        let cases = [
+            ("plain", "x.cpp", cpp.repeat(8)),
+            ("dense", "x.cpp", dense.repeat(8)),
+            ("nested", "x.cpp", format!("namespace bench {{\n{}}}\n", cpp.repeat(8))),
+            ("nested", "x.scss", format!("{{\n{}}}\n", scss.repeat(8))),
+            ("literal", "x.cpp", format!("{cpp}\n/*\n{}*/\n{cpp}", cpp.replace("*/", "* /").repeat(8))),
+            ("literal", "x.py", format!("s = \"\"\"\n{}\"\"\"\n{py}", py.replace("\"\"\"", "'''").repeat(8))),
+        ];
+        for (shape, name, code) in cases {
+            let g = file_grammar(&code, name).unwrap();
+            assert_eq!(colours(&in_blocks(&code, g)), colours(&serial(&code, g)), "{name} {shape}");
+        }
+    }
+
+    #[test]
+    fn ipython_blocks_have_the_colours_of_one_serial_pass() {
+        let line = "x = 1 + \\\n    %2\n%timeit f(x)\n!ls -la\ns = '''\n%not_magic\n'''\n\n";
+        let code = line.repeat(200);
+        let g = Grammar { ipython: true, ..by_token("python").unwrap() };
+        assert_eq!(colours(&in_blocks(&code, g)), colours(&serial(&code, g)));
     }
 }
