@@ -340,6 +340,8 @@ struct Engine {
     chunk: usize,
     /// Bytes after which the text is plain.
     colours: usize,
+    /// End of the long line that `pos` is in, while its blocks come.
+    long: Option<usize>,
     done: VecDeque<Block>,
 }
 
@@ -359,7 +361,7 @@ struct Mark {
 impl Engine {
     fn new(grammar: Option<Grammar>, first: usize, chunk: usize, colours: usize) -> Engine {
         let state = grammar.map(|g| State::new(g.syntax));
-        Engine { grammar, pos: 0, state, first, chunk, colours, done: VecDeque::new() }
+        Engine { grammar, pos: 0, state, first, chunk, colours, long: None, done: VecDeque::new() }
     }
 
     fn next(&mut self, text: &str) -> Option<Block> {
@@ -370,14 +372,14 @@ impl Engine {
     }
 
     fn fill(&mut self, text: &str) {
+        if self.long.is_some() || line_at(text, self.pos).len() > LONG_LINE {
+            return self.long_line(text);
+        }
         if self.grammar.is_some() && self.pos >= self.colours {
             (self.grammar, self.state) = (None, None);
             let mb = self.colours >> 20;
             let html = format!("Colours end here, after {mb} MB: more would take too much memory. The rest is plain text.");
             self.done.push_back(Block { html, rows: 2, kind: Kind::Note });
-        }
-        if line_at(text, self.pos).len() > LONG_LINE {
-            return self.long_line(text);
         }
         let (size, count) = if self.pos == 0 { (self.first, 1) } else { (self.chunk, WAVE * rayon::current_num_threads()) };
         let mut ranges = Vec::with_capacity(count);
@@ -407,20 +409,23 @@ impl Engine {
         self.pos = at;
     }
 
-    /// A line too long to highlight, in blocks of plain text. The parser
-    /// sees an empty line instead, so the lines after keep their colours.
+    /// One block of a line too long to highlight: plain text. One block
+    /// per call, so that a huge line is not held twice (text and HTML).
+    /// After the last block the parser sees an empty line instead, so the
+    /// lines after keep their colours.
     fn long_line(&mut self, text: &str) {
-        let mut rest = line_at(text, self.pos);
-        self.pos += rest.len();
-        while !rest.is_empty() {
-            let mut end = rest.len().min(self.chunk);
-            while !rest.is_char_boundary(end) {
-                end -= 1;
-            }
-            let (piece, after) = rest.split_at(end);
-            self.done.push_back(Block { html: escape(piece), rows: piece.len().div_ceil(WRAP), kind: Kind::Long });
-            rest = after;
+        let end = *self.long.get_or_insert(self.pos + line_at(text, self.pos).len());
+        let mut cut = end.min(self.pos + self.chunk);
+        while !text.is_char_boundary(cut) {
+            cut -= 1;
         }
+        let piece = &text[self.pos..cut];
+        self.done.push_back(Block { html: escape(piece), rows: piece.len().div_ceil(WRAP), kind: Kind::Long });
+        self.pos = cut;
+        if cut < end {
+            return;
+        }
+        self.long = None;
         if let (Some(g), Some(state)) = (self.grammar, &mut self.state)
             && state.skip("\n", g.ss).is_none()
         {
