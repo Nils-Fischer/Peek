@@ -137,7 +137,14 @@ fn file_grammar(code: &str, name: &str) -> Option<Grammar> {
         "containerfile" => "dockerfile",
         _ => &ext,
     };
+    // Only the start of the first line: first-line patterns (`#!`, `<?xml`,
+    // `-*- mode -*-`) are short, and searching a 4 MB line takes 240 ms.
     let first = code.lines().next().unwrap_or("");
+    let mut end = first.len().min(1024);
+    while !first.is_char_boundary(end) {
+        end -= 1;
+    }
+    let first = &first[..end];
     type Find<'a> = &'a dyn Fn(&'static SyntaxSet) -> Option<&'static SyntaxReference>;
     let in_sets = |find: Find| {
         [&*SYNTAXES, &*EXTRA].into_iter().find_map(|ss| find(ss).map(|syntax| Grammar { syntax, ss, ipython: false }))
