@@ -1,7 +1,7 @@
 //! ANSI SGR escape codes (kernel tracebacks, colored stdout) to HTML spans.
 //! Carriage returns overwrite the line, so progress bars show their last state.
 
-use std::fmt::Write;
+use std::{borrow::Cow, fmt::Write};
 
 use crate::escape;
 
@@ -33,7 +33,11 @@ impl Style {
             match color {
                 Some(Color::Basic(n)) => classes.push(format!("ansi-{kind}-{n}")),
                 Some(Color::Rgb(r, g, b)) => {
-                    let prop = if kind == "fg" { "color" } else { "background-color" };
+                    let prop = if kind == "fg" {
+                        "color"
+                    } else {
+                        "background-color"
+                    };
                     let _ = write!(css, "{prop}:#{r:02x}{g:02x}{b:02x};");
                 }
                 None => {}
@@ -85,7 +89,11 @@ impl Style {
                 38 | 48 => {
                     let (color, used) = extended_color(&params[i + 1..]);
                     if let Some(c) = color {
-                        if p == 38 { self.fg = Some(c) } else { self.bg = Some(c) }
+                        if p == 38 {
+                            self.fg = Some(c)
+                        } else {
+                            self.bg = Some(c)
+                        }
                     }
                     i += used;
                 }
@@ -121,73 +129,93 @@ fn color_256(n: u8) -> Color {
 }
 
 pub fn to_html(input: &str) -> String {
-    let text = apply_carriage_returns(input);
-    let mut out = String::with_capacity(text.len() + 64);
-    let mut style = Style::default();
-    let mut open = false;
-    let mut chunk = String::new();
-
-    let flush = |out: &mut String, chunk: &mut String, style: &Style, open: &mut bool| {
-        if chunk.is_empty() {
-            return;
-        }
-        if !*open && !style.is_plain() {
-            out.push_str(&style.open_tag());
-            *open = true;
-        }
-        out.push_str(&escape(chunk));
-        chunk.clear();
-    };
-
-    let mut chars = text.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c != '\x1b' {
-            chunk.push(c);
-            continue;
-        }
-        if chars.peek() != Some(&'[') {
-            chars.next(); // two-byte escape: drop it
-            continue;
-        }
-        chars.next();
-        let mut seq = String::new();
-        let mut fin = None;
-        for c in chars.by_ref() {
-            if ('\x40'..='\x7e').contains(&c) {
-                fin = Some(c);
-                break;
-            }
-            seq.push(c);
-        }
-        if fin != Some('m') {
-            continue; // cursor movement etc.: ignore
-        }
-        let params: Vec<u16> = seq
-            .split([';', ':'])
-            .filter(|s| !s.is_empty())
-            .filter_map(|s| s.parse().ok())
-            .collect();
-        let mut next = style;
-        next.apply(&params);
-        if next != style {
-            flush(&mut out, &mut chunk, &style, &mut open);
-            if open {
-                out.push_str("</span>");
-                open = false;
-            }
-            style = next;
-        }
-    }
-    flush(&mut out, &mut chunk, &style, &mut open);
-    if open {
-        out.push_str("</span>");
-    }
-    out
+    Renderer::default().render(input, true)
 }
 
-fn apply_carriage_returns(s: &str) -> String {
+/// ANSI styles and escape codes can carry on in the next block.
+#[derive(Default)]
+pub(crate) struct Renderer {
+    style: Style,
+    escape: Escape,
+    params: String,
+}
+
+#[derive(Default)]
+enum Escape {
+    #[default]
+    Text,
+    Start,
+    Csi,
+    LongCsi,
+}
+
+impl Renderer {
+    pub(crate) fn render(&mut self, input: &str, colours: bool) -> String {
+        let text = apply_carriage_returns(input);
+        let mut out = String::with_capacity(text.len() + 64);
+        let mut style = if colours { self.style } else { Style::default() };
+        let mut open = false;
+        let mut chunk = String::new();
+
+        let flush = |out: &mut String, chunk: &mut String, style: &Style, open: &mut bool| {
+            if chunk.is_empty() {
+                return;
+            }
+            if !*open && !style.is_plain() {
+                out.push_str(&style.open_tag());
+                *open = true;
+            }
+            out.push_str(&escape(chunk));
+            chunk.clear();
+        };
+
+        for c in text.chars() {
+            match self.escape {
+                Escape::Text if c == '\x1b' => self.escape = Escape::Start,
+                Escape::Text => chunk.push(c),
+                Escape::Start if c == '[' => self.escape = Escape::Csi,
+                Escape::Start => self.escape = Escape::Text,
+                Escape::Csi if c == 'm' && colours => {
+                    let params: Vec<u16> = self
+                        .params
+                        .split([';', ':'])
+                        .filter(|s| !s.is_empty())
+                        .filter_map(|s| s.parse().ok())
+                        .collect();
+                    let mut next = style;
+                    next.apply(&params);
+                    if next != style {
+                        flush(&mut out, &mut chunk, &style, &mut open);
+                        if open {
+                            out.push_str("</span>");
+                            open = false;
+                        }
+                        style = next;
+                    }
+                    self.params.clear();
+                    self.escape = Escape::Text;
+                }
+                Escape::Csi | Escape::LongCsi if ('\x40'..='\x7e').contains(&c) => {
+                    self.params.clear();
+                    self.escape = Escape::Text;
+                }
+                Escape::Csi if self.params.len() < 128 => self.params.push(c),
+                Escape::Csi => self.escape = Escape::LongCsi,
+                Escape::LongCsi => {}
+            }
+        }
+        flush(&mut out, &mut chunk, &style, &mut open);
+        if open {
+            out.push_str("</span>");
+        }
+        self.style = style;
+        out
+    }
+}
+
+fn apply_carriage_returns(s: &str) -> Cow<'_, str> {
     if !s.contains('\r') {
-        return s.to_string();
+        return Cow::Borrowed(s);
     }
     s.split('\n')
         .map(|line| {
@@ -196,4 +224,5 @@ fn apply_carriage_returns(s: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n")
+        .into()
 }

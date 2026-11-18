@@ -113,3 +113,15 @@ fn long_json_keeps_key_order_and_number_text() {
     assert!(shown.contains("keep ],"));
     assert!(!shown.contains(r#"class="part long""#));
 }
+
+#[test]
+fn ansi_log_keeps_colours_across_parts() {
+    let log = format!("\x1b[31m{}\x1b[0mnormal\n", "warning <&>\n".repeat(5_000));
+    let parts: Vec<_> = nbhtml::render_stream("build.log", log.as_bytes(), &Options::default())
+        .unwrap().collect();
+    assert!(parts.len() > 3);
+    for part in &parts[..parts.len() - 1] {
+        assert!(part.html.contains(r#"<span class="ansi-fg-1">warning &lt;&amp;&gt;"#));
+    }
+    assert!(parts.iter().any(|part| part.html.contains("</span>normal\n")));
+}

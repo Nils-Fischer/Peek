@@ -122,7 +122,12 @@ pub fn code_block(code: &str, lang: &str) -> String {
 /// extension, then the whole name (`Makefile`), then the first line
 /// (`#!/bin/sh`). Unknown files are plain text.
 pub(crate) fn file_stream(text: String, name: &str) -> Stream {
-    let engine = Engine::new(file_grammar(&text, name), FIRST, CHUNK, COLOURS);
+    let ansi = name.rsplit_once('.').is_some_and(|(_, ext)| {
+        (ext.eq_ignore_ascii_case("log") || ext.eq_ignore_ascii_case("txt")) && text.contains("\x1b[")
+    });
+    let grammar = if ansi { None } else { file_grammar(&text, name) };
+    let mut engine = Engine::new(grammar, FIRST, CHUNK, COLOURS);
+    engine.ansi = ansi.then(crate::ansi::Renderer::default);
     Stream { text, engine }
 }
 
@@ -347,6 +352,7 @@ impl Stream {
 struct Engine {
     /// `None`: plain text (no grammar, or the grammar failed).
     grammar: Option<Grammar>,
+    ansi: Option<crate::ansi::Renderer>,
     /// Bytes done.
     pos: usize,
     /// Parser state at `pos`, with a grammar.
@@ -378,7 +384,14 @@ struct Mark {
 impl Engine {
     fn new(grammar: Option<Grammar>, first: usize, chunk: usize, colours: usize) -> Engine {
         let state = grammar.map(|g| State::new(g.syntax));
-        Engine { grammar, pos: 0, state, first, chunk, colours, long: None, unparsed: None, done: VecDeque::new() }
+        Engine { grammar, ansi: None, pos: 0, state, first, chunk, colours, long: None, unparsed: None, done: VecDeque::new() }
+    }
+
+    fn plain(&mut self, text: &str, start: usize) -> String {
+        match &mut self.ansi {
+            Some(ansi) => ansi.render(text, start < self.colours),
+            None => escape(text),
+        }
     }
 
     fn next(&mut self, text: &str) -> Option<Block> {
@@ -428,7 +441,7 @@ impl Engine {
             }
             None => {
                 self.grammar = None;
-                ranges.iter().map(|r| escape(&text[r.clone()])).collect()
+                ranges.iter().map(|r| self.plain(&text[r.clone()], r.start)).collect()
             }
         };
         for (html, r) in htmls.into_iter().zip(&ranges) {
@@ -453,7 +466,8 @@ impl Engine {
         }
         let piece = &text[self.pos..cut];
         let lines = usize::from(self.pos == line.start);
-        self.done.push_back(Block { html: escape(piece), rows: piece.len().div_ceil(WRAP), lines, kind: Kind::Long });
+        let html = self.plain(piece, self.pos);
+        self.done.push_back(Block { html, rows: piece.len().div_ceil(WRAP), lines, kind: Kind::Long });
         self.pos = cut;
         if cut < line.end {
             self.long = Some(line);
