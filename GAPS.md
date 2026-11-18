@@ -24,8 +24,11 @@ Effort: **S** = hours, **M** = a day or two, **L** = more.
 - [ ] **nbformat 3 (S).** Old notebooks with `worksheets` fail to parse.
 - [ ] **Links to other notebooks (S).** Links such as `other.ipynb` are cancelled. The app could
   open them in a new window.
-- [ ] **Web links on iOS (S).** Clicked web links do nothing on iOS (Quick Look and the app);
-  only macOS opens them.
+- [x] **Web links in iOS Quick Look.** Not possible with a supported public API.
+  [Apple lists Today and iMessage for URL opening](https://developer.apple.com/documentation/foundation/nsextensioncontext/open(_:completionhandler:)).
+  [The Quick Look preview extension API](https://developer.apple.com/documentation/quicklook)
+  has no URL opener.
+- [ ] **Web links in the iOS app.** Deferred to The app.
 
 ## More formats
 
