@@ -12,6 +12,7 @@
 mod ansi;
 mod highlight;
 mod ipynb;
+mod json;
 mod markdown;
 
 use base64::Engine;
@@ -160,6 +161,13 @@ pub fn render_stream(name: &str, bytes: &[u8], opts: &Options) -> Result<Stream,
         let body = Body::Whole(Some((format!(r#"<div class="md">{front}{html}</div>"#), math)));
         return Ok(Stream::new(body, "nb", title, opts));
     }
+    let text = if matches!(ext.as_str(), "json" | "geojson" | "jsonc" | "json5")
+        && text.split_inclusive('\n').any(|line| line.len() > highlight::LONG_LINE)
+    {
+        json::indent(&text).unwrap_or(text)
+    } else {
+        text
+    };
     let mut stream = Stream::new(Body::Text(highlight::file_stream(text, name)), "code", title, opts);
     if shown.len() < bytes.len() {
         let mb = |n: usize| n as f64 / f64::from(1 << 20);

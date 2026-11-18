@@ -79,7 +79,7 @@ fn class_of(stack: &ScopeStack) -> &'static str {
 /// line, which no block boundary splits: 1 MB of minified JavaScript takes
 /// about 4 s. Editors stop at a similar limit (VS Code: 20,000). A longer
 /// line is plain text; the lines around it keep their colours.
-const LONG_LINE: usize = 20_000;
+pub(crate) const LONG_LINE: usize = 20_000;
 
 /// The first block: the first screens, highlighted at once. At most this
 /// many lines and bytes, so that its time does not grow with the file.

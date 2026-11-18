@@ -100,3 +100,16 @@ fn notebooks_still_render_through_render_file() {
     let nb = br##"{"cells":[{"cell_type":"markdown","metadata":{},"source":"# Hi"}],"metadata":{},"nbformat":4,"nbformat_minor":5}"##;
     assert!(html("a.ipynb", nb).contains("<h1>Hi</h1>"));
 }
+
+#[test]
+fn long_json_keeps_key_order_and_number_text() {
+    let data = format!(
+        r#"{{"zKey":1.2300e+02,"aKey": [{}0],"string":"keep ],\" here"}}"#,
+        "1,".repeat(11_000),
+    );
+    let shown = html("data.geojson", data.as_bytes());
+    assert!(shown.find("zKey").unwrap() < shown.find("aKey").unwrap());
+    assert!(shown.contains("1.2300e+02"));
+    assert!(shown.contains("keep ],"));
+    assert!(!shown.contains(r#"class="part long""#));
+}
