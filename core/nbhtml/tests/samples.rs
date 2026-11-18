@@ -12,7 +12,7 @@ const SYSTEM_EXTENSIONS: &[&str] = &[
     "md", "markdown", "json", "geojson", "yaml", "yml", "toml", "cfg", "xml", "ini", "log", "diff",
     "patch", "tsv", "py", "swift", "c", "h", "cc", "cpp", "hpp", "m", "mm", "js", "mjs", "tsx",
     "sh", "bash", "zsh", "ksh", "csh", "pl", "pm", "rb", "php", "r", "java", "sql", "proto", "css",
-    "s", "mk", "ipynb", "plist",
+    "s", "mk", "ipynb", "plist", "ts",
 ];
 
 /// Every file in the folder except the notes about it (the licenses of

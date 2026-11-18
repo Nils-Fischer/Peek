@@ -50,6 +50,7 @@
 				<string>public.objective-c-plus-plus-source</string>
 				<string>com.netscape.javascript-source</string>
 				<string>com.microsoft.typescript</string>
+				<string>public.mpeg-2-transport-stream</string>
 				<string>public.shell-script</string>
 				<string>public.bash-script</string>
 				<string>public.zsh-script</string>

@@ -145,6 +145,9 @@ const MARKDOWN_LIMIT: usize = 4 << 20;
 pub fn render_stream(name: &str, bytes: &[u8], opts: &Options) -> Result<Stream, Error> {
     let title = opts.title.as_deref().unwrap_or(name);
     let ext = name.rsplit_once('.').map_or("", |(_, e)| e).to_ascii_lowercase();
+    if ext == "ts" && is_mpeg_ts(bytes) {
+        return Err(Error::Binary);
+    }
     if ext == "ipynb" {
         let nb = Notebook::parse(&String::from_utf8_lossy(bytes)).map_err(Error::Parse)?;
         return Ok(Stream::new(cells(nb, opts), "nb", title, opts));
@@ -454,6 +457,12 @@ fn decode(bytes: &[u8]) -> Option<String> {
         Err(e) if e.error_len().is_none() => String::from_utf8_lossy(&bytes[..e.valid_up_to()]).into_owned(),
         Err(_) => bytes.iter().map(|&b| char::from(b)).collect(),
     })
+}
+
+fn is_mpeg_ts(bytes: &[u8]) -> bool {
+    const PACKET: usize = 188;
+    bytes.get(..3 * PACKET)
+        .is_some_and(|packets| packets.chunks_exact(PACKET).all(|packet| packet[0] == 0x47))
 }
 
 fn notebook_language(nb: &Notebook) -> String {

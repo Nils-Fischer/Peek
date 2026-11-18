@@ -153,3 +153,16 @@ fn tables_keep_quoted_fields_and_limit_rows() {
     assert_eq!(output.matches("<td>A, B</td>").count(), 2_000);
     assert!(output.contains("</table><span class=\"part note\">Showing the first 2000 rows."));
 }
+
+#[test]
+fn ts_files_can_be_code_or_video() {
+    let code = html("geometry.ts", include_bytes!("samples/geometry.ts"));
+    assert!(code.contains(r#"<span class="k">interface</span>"#));
+
+    let mut video = [b'x'; 188 * 4];
+    for packet in video.chunks_exact_mut(188) {
+        packet[0] = 0x47;
+    }
+    let result = render_file("video.ts", &video, &Options::default());
+    assert!(matches!(result, Err(nbhtml::Error::Binary)));
+}
