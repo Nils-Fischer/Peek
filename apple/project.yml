@@ -40,7 +40,7 @@ x-ipynb-type: &ipynbType
           pyi, cjs, jsx, jsonc, json5, conf, properties, env, fish, lua, jl, go, rs, kt, kts,
           scala, sc, groovy, gradle, cs, fsx, vb, dart, zig, nim, ex, exs, erl, hrl, clj, cljs,
           hs, lhs, ml, mli, elm, graphql, gql, tf, hcl, nix, cmake, ps1, psm1, bat, cmd, vim, el,
-          lisp, scm, rkt, asm, scss, sass, less, vue, svelte, astro, tex, sty, cls, bib, rst,
+          lisp, scm, rkt, asm, scss, sass, less, vue, svelte, astro, tex, sty, cls, bib, rst, typ,
           adoc, org, lock, cabal, dockerfile, containerfile]
     - UTTypeIdentifier: app.peek.markdown
       UTTypeDescription: Markdown Document

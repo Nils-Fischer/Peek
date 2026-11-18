@@ -146,6 +146,7 @@
 					<string>cls</string>
 					<string>bib</string>
 					<string>rst</string>
+					<string>typ</string>
 					<string>adoc</string>
 					<string>org</string>
 					<string>lock</string>

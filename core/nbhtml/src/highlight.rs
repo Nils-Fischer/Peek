@@ -147,6 +147,14 @@ fn file_grammar(code: &str, name: &str) -> Option<Grammar> {
         "astro" => "html",
         "vb" | "vbs" => "asa", // ASP's grammar is VBScript
         "containerfile" => "dockerfile",
+        // Lock files of many tools. The grammars name some (`Cargo.lock`,
+        // `uv.lock`, `Pipfile.lock`); the others by their format.
+        "lock" => match name.to_ascii_lowercase().as_str() {
+            "yarn.lock" | "podfile.lock" | "pubspec.lock" => "yaml",
+            "bun.lock" | "composer.lock" | "flake.lock" | "deno.lock" => "json",
+            _ if code.trim_start().starts_with('{') => "json",
+            _ => &ext,
+        },
         _ => &ext,
     };
     // A first line up to LONG_LINE is matched whole: some patterns need its
