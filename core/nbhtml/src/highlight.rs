@@ -131,6 +131,7 @@ fn file_grammar(code: &str, name: &str) -> Option<Grammar> {
     // Extensions without a grammar of their own: the closest one.
     let ext = match ext.as_str() {
         "geojson" | "jsonc" | "json5" => "json",
+        "plist" => "xml",
         "csh" | "tcsh" | "ksh" => "bash",
         "astro" => "html",
         "vb" | "vbs" => "asa", // ASP's grammar is VBScript

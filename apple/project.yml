@@ -69,7 +69,7 @@ x-preview-extension: &previewExtension
       QLSupportedContentTypes: [
         org.jupyter.ipynb, app.peek.source-code, app.peek.markdown,
         net.daringfireball.markdown, public.json, public.geojson, public.yaml, public.toml,
-        public.xml, com.microsoft.ini, com.apple.log, public.patch-file,
+        public.xml, com.apple.property-list, com.microsoft.ini, com.apple.log, public.patch-file,
         public.tab-separated-values-text, public.python-script, public.swift-source,
         public.c-source, public.c-header, public.c-plus-plus-source, public.c-plus-plus-header,
         public.objective-c-source, public.objective-c-plus-plus-source,

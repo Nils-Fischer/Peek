@@ -35,6 +35,7 @@
 				<string>public.yaml</string>
 				<string>public.toml</string>
 				<string>public.xml</string>
+				<string>com.apple.property-list</string>
 				<string>com.microsoft.ini</string>
 				<string>com.apple.log</string>
 				<string>public.patch-file</string>
