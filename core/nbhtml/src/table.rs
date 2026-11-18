@@ -19,6 +19,8 @@ pub(crate) struct Stream {
     record: StringRecord,
     /// The file was cut at `INPUT_LIMIT`.
     cut: bool,
+    /// Where the text ends inside a row that the cut made partial.
+    partial_end: Option<u64>,
     rows: usize,
     cells: usize,
     omitted_rows: bool,
@@ -26,17 +28,16 @@ pub(crate) struct Stream {
 }
 
 impl Stream {
-    pub(crate) fn new(mut text: String, delimiter: u8, cut: bool) -> Self {
-        // The row at the cut is not complete: drop it.
-        if cut {
-            text.truncate(text.rfind('\n').map_or(0, |at| at + 1));
-        }
+    pub(crate) fn new(text: String, delimiter: u8, cut: bool) -> Self {
+        // The row at the cut is not complete, unless the cut falls just
+        // after a line end. The reader finds rows (quoted line ends, CR).
+        let partial_end = cut.then(|| text.len() as u64).filter(|_| !text.ends_with(['\n', '\r']));
         let reader = ReaderBuilder::new()
             .delimiter(delimiter)
             .has_headers(false)
             .flexible(true)
             .from_reader(Cursor::new(text));
-        Self { reader, record: StringRecord::new(), cut, rows: 0, cells: 0, omitted_rows: false, cut_fields: false }
+        Self { reader, record: StringRecord::new(), cut, partial_end, rows: 0, cells: 0, omitted_rows: false, cut_fields: false }
     }
 
     pub(crate) fn next(&mut self, out: &mut String) -> bool {
@@ -47,7 +48,8 @@ impl Stream {
             && self.reader.read_record(&mut self.record).unwrap_or(false)
         {
             let cells = self.record.len().min(COLUMN_LIMIT);
-            if self.rows == ROW_LIMIT || (self.rows > 0 && self.cells + cells > CELL_LIMIT) {
+            let partial = self.partial_end.is_some_and(|end| self.reader.position().byte() >= end);
+            if partial || self.rows == ROW_LIMIT || (self.rows > 0 && self.cells + cells > CELL_LIMIT) {
                 self.omitted_rows = true;
                 break;
             }

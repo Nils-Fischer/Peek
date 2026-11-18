@@ -96,6 +96,17 @@ pipeline, KaTeX, the web view). What is missing is a way in for each format.
   files get lines; stream cells estimate the height of the cut text; the image fallback
   checks `currentSrc` (srcset); a table cut at 4 MB keeps its last whole row; the JPEG
   frame header must be complete.
+- [x] **Review round 4**: the Python string scan for percent scripts is one pass per line
+  (a 1 MB line of triple quotes: 34 s → 13 ms) and skips one-line strings, escapes and
+  comments; CR-only scripts get their cells; notebook thumbnails join each source while
+  reading, keep 16 KB of it and at most 64 cells; CRLF logs are not copied; `.ts` with a
+  byte order mark is text, and video needs three sync bytes; a TSV cut keeps rows by the
+  reader's own row ends (quoted line ends, CR); a stray `worksheets` field in a v4
+  notebook is ignored; stream heights count merged runs as they render; the script cell
+  limit counts the last cell, and empty Markdown cells do not count.
+  **Left as they are:** line numbers stop at the end of the block that passes 1,000,000
+  lines; `abcdef\rxy` shows `xy` (a terminal shows `xycdef`); a JPEG frame header without
+  its component data still gives a size.
 - [x] **Grammar from a huge first line** (`c5b5ff4`, `ec2d6eb`). Peek matches at most
   20,000 bytes of the first line.
 - [x] **Incremental rendering** (`e40b082`, `880167c`, `95743ad`). The first part (120 lines)

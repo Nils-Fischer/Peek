@@ -71,6 +71,26 @@ where
         fn visit_unit<E>(self) -> Result<Self::Value, E> {
             Ok(None)
         }
+        // Any other type (such as a stray field in a v4 file): no worksheet.
+        fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            while map.next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?.is_some() {}
+            Ok(None)
+        }
+        fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_i64<E>(self, _: i64) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_u64<E>(self, _: u64) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_str<E>(self, _: &str) -> Result<Self::Value, E> {
+            Ok(None)
+        }
     }
     d.deserialize_any(First(std::marker::PhantomData))
 }
@@ -99,14 +119,17 @@ pub(crate) fn percent_script(ext: &str, text: &str) -> Option<Notebook> {
         }
         Some(tail.split_whitespace().any(|word| matches!(word, "[markdown]" | "[md]")))
     };
-    let mut string: Option<&str> = None;
+    let mut string: Option<u8> = None;
     let mut offset = 0;
     let mut start = 0;
     let mut kind = None;
     let mut cells = Vec::new();
     let push = |cells: &mut Vec<Cell>, source: &str, markdown: bool| {
-        if !source.trim().is_empty() {
-            cells.push(script_cell(source, markdown));
+        let cell = script_cell(source, markdown);
+        if let Cell::Code { source, .. } | Cell::Markdown { source, .. } = &cell
+            && !source.trim().is_empty()
+        {
+            cells.push(cell);
         }
     };
     for line in text.split_inclusive('\n') {
@@ -120,11 +143,14 @@ pub(crate) fn percent_script(ext: &str, text: &str) -> Option<Notebook> {
             start = offset + line.len();
             kind = Some(markdown);
         } else if lang == "python" {
-            string = triple_quotes(line, string);
+            string = python_strings(line, string);
         }
         offset += line.len();
     }
     push(&mut cells, &text[start..], kind?);
+    if cells.len() > SCRIPT_CELLS {
+        return None;
+    }
     let metadata = NotebookMetadata {
         language_info: Some(LanguageInfo { name: lang.into() }),
         ..NotebookMetadata::default()
@@ -132,33 +158,39 @@ pub(crate) fn percent_script(ext: &str, text: &str) -> Option<Notebook> {
     Some(Notebook { cells, metadata })
 }
 
-/// The triple-quoted Python string that is open after `line`, given the
-/// one open before it. Approximate: enough to find marker lines in strings.
-fn triple_quotes<'a>(line: &str, mut open: Option<&'a str>) -> Option<&'a str> {
-    let mut rest = line;
-    loop {
+/// The quote byte of the triple-quoted Python string that is open after
+/// `line`, given the one open before it. One pass over the line; it skips
+/// one-line strings, escapes and comments. Approximate, but enough to find
+/// marker lines in strings.
+fn python_strings(line: &str, mut open: Option<u8>) -> Option<u8> {
+    let b = line.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        let c = b[i];
         match open {
-            Some(quote) => match rest.find(quote) {
-                Some(at) => {
-                    rest = &rest[at + 3..];
-                    open = None;
-                }
-                None => return open,
-            },
-            None => {
-                let next = ["\"\"\"", "'''", "#"].into_iter()
-                    .filter_map(|token| Some((rest.find(token)?, token)))
-                    .min();
-                match next {
-                    Some((_, "#")) | None => return None,
-                    Some((at, quote)) => {
-                        rest = &rest[at + 3..];
-                        open = Some(if quote == "'''" { "'''" } else { "\"\"\"" });
+            Some(_) if c == b'\\' => i += 2,
+            Some(q) if b[i..].starts_with(&[q, q, q]) => {
+                open = None;
+                i += 3;
+            }
+            Some(_) => i += 1,
+            None if c == b'#' => return None,
+            None if c == b'"' || c == b'\'' => {
+                if b[i..].starts_with(&[c, c, c]) {
+                    open = Some(c);
+                    i += 3;
+                } else {
+                    i += 1;
+                    while i < b.len() && b[i] != c && b[i] != b'\n' {
+                        i += if b[i] == b'\\' { 2 } else { 1 };
                     }
+                    i += 1;
                 }
             }
+            None => i += 1,
         }
     }
+    open
 }
 
 fn script_cell(source: &str, markdown: bool) -> Cell {

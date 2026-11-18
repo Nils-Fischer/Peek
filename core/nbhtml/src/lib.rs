@@ -179,16 +179,16 @@ pub fn render_stream(name: &str, bytes: &[u8], opts: &Options) -> Result<Stream,
         let body = Body::Whole(Some((format!(r#"<div class="md">{front}{html}</div>"#), math)));
         return Ok(Stream::new(body, "nb", title, opts));
     }
+    // Old Mac text ends its lines with CR only; WebKit shows them as lines,
+    // so the parsers and the line numbers must see them too.
+    // (Not in ANSI logs: there a `\r` writes over the line.)
+    let cr_only = !text.contains('\n') && text.contains('\r') && !text.contains("\x1b[");
+    let text = if cr_only { text.replace('\r', "\n") } else { text };
     if text.len() <= MARKDOWN_LIMIT
         && let Some(nb) = ipynb::percent_script(&ext, &text)
     {
         return Ok(Stream::new(cells(nb, opts), "nb", title, opts));
     }
-    // Old Mac text ends its lines with CR only; WebKit shows them as lines,
-    // so the parser and the line numbers must see them too.
-    // (Not in ANSI logs: there a `\r` writes over the line.)
-    let cr_only = !text.contains('\n') && text.contains('\r') && !text.contains("\x1b[");
-    let text = if cr_only { text.replace('\r', "\n") } else { text };
     let text = if matches!(ext.as_str(), "json" | "geojson" | "jsonc" | "json5")
         && text.split_inclusive('\n').any(|line| line.len() > highlight::LONG_LINE)
     {
@@ -483,14 +483,19 @@ fn decode(bytes: &[u8]) -> Option<String> {
 pub(crate) fn is_mpeg_ts(bytes: &[u8]) -> bool {
     const PACKET: usize = 188;
     let head = &bytes[..bytes.len().min(8 * PACKET)];
+    // Text with a byte order mark (UTF-8 or UTF-16) is never video.
+    if [&b"\xEF\xBB\xBF"[..], b"\xFF\xFE", b"\xFE\xFF"].iter().any(|bom| head.starts_with(bom)) {
+        return false;
+    }
     let text = match std::str::from_utf8(head) {
         Ok(_) => !head.contains(&0),
         Err(e) => e.error_len().is_none() && !head[..e.valid_up_to()].contains(&0),
     };
-    let packets = (head.len() / PACKET).max(1);
+    // At least three packets, so that a short Latin-1 text with a `G` or
+    // two at those places stays text.
     let synced = (0..PACKET.min(head.len())).any(|start| {
         let marks: Vec<_> = (start..head.len()).step_by(PACKET).collect();
-        marks.len() >= packets.min(2) && marks.iter().all(|&at| head[at] == 0x47)
+        marks.len() >= 3 && marks.iter().all(|&at| head[at] == 0x47)
     });
     !text && synced
 }
@@ -870,18 +875,32 @@ fn estimate_height(cell: &Cell) -> usize {
         Cell::Markdown { source, .. } => lines(source) * TEXT_LINE,
         Cell::Raw { source } => lines(source) * CODE_LINE + 20,
         Cell::Code { source, outputs, .. } => {
-            // Chunks of a stream merge, and the merged text is cut at
-            // OUTPUT_LINES (see `StreamOutput`): count their lines together.
-            let (mut stdout, mut stderr) = (0usize, 0usize);
-            for o in outputs {
-                if let Output::Stream { name, text } = o {
-                    let count = if *name == StreamName::Stderr { &mut stderr } else { &mut stdout };
-                    if *count < OUTPUT_LINES {
-                        *count += lines(&text[..text.floor_char_boundary(OUTPUT_BYTES)]);
+            // Next chunks of one stream merge into one text, which is cut
+            // like `StreamOutput` does: count the lines of each merged run.
+            let mut streams = 0;
+            let mut i = 0;
+            while i < outputs.len() {
+                let Output::Stream { name, .. } = &outputs[i] else {
+                    i += 1;
+                    continue;
+                };
+                let (mut breaks, mut bytes, mut open) = (0usize, 0usize, false);
+                while let Some(Output::Stream { name: next, text }) = outputs.get(i) {
+                    if next != name {
+                        break;
                     }
+                    if bytes < OUTPUT_BYTES {
+                        let shown = &text[..text.floor_char_boundary(OUTPUT_BYTES - bytes)];
+                        breaks += shown.bytes().filter(|&b| b == b'\n').count();
+                        bytes += shown.len();
+                        if !shown.is_empty() {
+                            open = !shown.ends_with('\n');
+                        }
+                    }
+                    i += 1;
                 }
+                streams += (breaks + usize::from(open)).clamp(1, OUTPUT_LINES) * CODE_LINE;
             }
-            let streams = (stdout.min(OUTPUT_LINES) + stderr.min(OUTPUT_LINES)) * CODE_LINE;
             let outputs: usize = streams + outputs
                 .iter()
                 .map(|o| match o {

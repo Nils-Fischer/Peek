@@ -217,7 +217,10 @@ impl Renderer {
 /// only the text after the last `\r` is left (progress bars). The escape
 /// codes of the text that is written over still apply, so they are kept.
 pub(crate) fn apply_carriage_returns(s: &str) -> Cow<'_, str> {
-    if !s.contains('\r') {
+    // CRLF line ends write over nothing (the HTML parser makes them LF).
+    let bytes = s.as_bytes();
+    let lone = |at: usize| bytes.get(at + 1) != Some(&b'\n');
+    if !bytes.iter().enumerate().any(|(at, &b)| b == b'\r' && lone(at)) {
         return Cow::Borrowed(s);
     }
     let mut out = String::with_capacity(s.len());
