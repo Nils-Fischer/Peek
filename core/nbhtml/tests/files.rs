@@ -166,3 +166,12 @@ fn ts_files_can_be_code_or_video() {
     let result = render_file("video.ts", &video, &Options::default());
     assert!(matches!(result, Err(nbhtml::Error::Binary)));
 }
+
+#[test]
+fn empty_text_files_render() {
+    for name in ["main.rs", "README.md", "empty.log", "empty.tsv"] {
+        let output = html(name, b"");
+        assert!(output.contains(&format!("<title>{name}</title>")));
+        assert!(output.ends_with("</body></html>\n"));
+    }
+}
