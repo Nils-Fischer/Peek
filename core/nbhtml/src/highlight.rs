@@ -729,7 +729,7 @@ fn looks_top(line: &str) -> bool {
 }
 
 /// Writes an IPython line magic (`%matplotlib inline`, `x = %timeit f()`) or
-/// shell line (`!pip install x`, `files = !ls`). False if `line` is neither.
+/// shell line (`!pip install x`, `files = !ls`), or a help line.
 fn magic_line(spans: &mut Spans, line: &str, ss: &'static SyntaxSet) -> bool {
     let Some((indent, target, command)) = magic_parts(line) else { return false };
     spans.push(indent, "");
@@ -740,8 +740,19 @@ fn magic_line(spans: &mut Spans, line: &str, ss: &'static SyntaxSet) -> bool {
         let g = Grammar { syntax, ss, ipython: false };
         run(&mut html, code, &mut State::new(syntax), g, false, |_, _| true).map(|_| html)
     };
+    if let Some((subject, sigil, tail)) = help_suffix(command) {
+        match one_line(subject, "python") {
+            Some(html) => spans.raw(&html),
+            None => spans.push(subject, ""),
+        }
+        spans.push(sigil, "k");
+        spans.push(tail, "");
+        return true;
+    }
     let (sigil_end, args_lang) = if let Some(rest) = command.strip_prefix('!') {
         (command.len() - rest.trim_start_matches('!').len(), Some("bash"))
+    } else if let Some(rest) = command.strip_prefix('?') {
+        (command.len() - rest.trim_start_matches('?').len(), Some("python"))
     } else {
         let name_end = command[1..].find(|c: char| c.is_whitespace()).map_or(command.len(), |i| i + 1);
         let lang = matches!(&command[1..name_end], "time" | "timeit" | "prun").then_some("python");
@@ -756,8 +767,8 @@ fn magic_line(spans: &mut Spans, line: &str, ss: &'static SyntaxSet) -> bool {
     true
 }
 
-/// An IPython line magic or shell line, split into its indent, its
-/// assignment target (`x = `) and its command (`%…` or `!…`).
+/// An IPython magic, shell, or help line, split into its indent,
+/// assignment target and command.
 fn magic_parts(line: &str) -> Option<(&str, &str, &str)> {
     let body = line.trim_start();
     let indent = &line[..line.len() - body.len()];
@@ -774,7 +785,21 @@ fn magic_parts(line: &str) -> Option<(&str, &str, &str)> {
         }
         _ => ("", body),
     };
-    command.starts_with(['!', '%']).then_some((indent, target, command))
+    (command.starts_with(['!', '%', '?']) || help_suffix(command).is_some())
+        .then_some((indent, target, command))
+}
+
+/// An object name followed by `?` or `??` and optional white space.
+fn help_suffix(command: &str) -> Option<(&str, &str, &str)> {
+    let trimmed = command.trim_end();
+    let subject = trimmed.strip_suffix('?')?;
+    let subject = subject.strip_suffix('?').unwrap_or(subject);
+    let name = subject.split('.').all(|part| {
+        let mut chars = part.chars();
+        chars.next().is_some_and(|c| c == '_' || c.is_alphabetic())
+            && chars.all(|c| c == '_' || c.is_alphanumeric())
+    });
+    name.then_some((subject, &trimmed[subject.len()..], &command[trimmed.len()..]))
 }
 
 /// Writes text runs; neighbours with the same class share one span.

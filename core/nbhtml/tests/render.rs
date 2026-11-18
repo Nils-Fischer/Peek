@@ -249,6 +249,18 @@ fn long_stream_outputs_show_a_note_and_keep_later_outputs() {
     }
 }
 
+#[test]
+fn ipython_help_lines_keep_their_question_marks() {
+    let notebook = serde_json::json!({
+        "cells": [{"cell_type": "code", "source": "?obj\nobj?\npkg.obj??\nprint(1)"}]
+    });
+    let output = render_notebook(&notebook.to_string(), &Options::default()).unwrap();
+    assert!(output.contains(r#"<span class="k">?</span>obj"#));
+    assert!(output.contains(r#"obj<span class="k">?</span>"#));
+    assert!(output.contains(r#"pkg.obj<span class="k">??</span>"#));
+    assert!(output.contains(r#"<span class="f">print</span>"#));
+}
+
 /// With an image base, output images come apart as bytes and the page links
 /// them lazily, with their size, instead of embedding base64.
 #[test]
