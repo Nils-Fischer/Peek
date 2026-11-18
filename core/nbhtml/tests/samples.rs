@@ -54,6 +54,7 @@ fn every_sample_renders_and_code_is_highlighted() {
         };
         let ok = match extension(&path).as_str() {
             "ipynb" => html.contains(r#"class="cell"#),
+            "tsv" | "csv" => html.contains(r#"<table class="delimited">"#),
             "md" | "markdown" | "mdown" | "mkd" | "mdx" | "rmd" | "qmd" => {
                 html.contains(r#"<div class="md">"#)
             }

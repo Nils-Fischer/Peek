@@ -109,6 +109,10 @@ main.code .part.note {
 
 table { border-collapse: collapse; margin: 6px 0; font-size: 13px; }
 th, td { border: 1px solid var(--border); padding: 4px 10px; text-align: left; }
+main.table { padding: 16px 20px; }
+table.delimited td { min-width: 5ch; max-width: 40ch; white-space: pre-wrap; overflow-wrap: anywhere; }
+table.delimited .number { text-align: right; font-variant-numeric: tabular-nums; }
+main.table .note { color: var(--muted); }
 table.dataframe { border: none; }
 table.dataframe th, table.dataframe td { border: none; border-bottom: 1px solid var(--border); text-align: right; }
 table.dataframe tbody tr:nth-child(odd) { background: var(--code-bg); }

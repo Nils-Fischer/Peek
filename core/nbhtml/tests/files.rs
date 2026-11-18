@@ -138,3 +138,18 @@ fn ansi_log_keeps_colours_across_parts() {
     }
     assert!(parts.iter().any(|part| part.html.contains("</span>normal\n")));
 }
+
+#[test]
+fn tables_keep_quoted_fields_and_limit_rows() {
+    let tsv = html("data.tsv", b"A\t\"B\tC\"\t1.25\n");
+    assert!(tsv.contains("<td>B\tC</td>"));
+    assert!(tsv.contains(r#"<td class="number">1.25</td>"#));
+
+    let csv = "\"A, B\",2\n".repeat(2_010);
+    let parts: Vec<_> = nbhtml::render_stream("data.csv", csv.as_bytes(), &Options::default())
+        .unwrap().map(|part| part.html).collect();
+    assert!(parts.len() > 2);
+    let output = parts.concat();
+    assert_eq!(output.matches("<td>A, B</td>").count(), 2_000);
+    assert!(output.contains("</table><span class=\"part note\">Showing the first 2000 rows."));
+}

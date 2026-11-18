@@ -14,6 +14,7 @@ mod highlight;
 mod ipynb;
 mod json;
 mod markdown;
+mod table;
 
 use base64::Engine;
 use rayon::prelude::*;
@@ -148,8 +149,18 @@ pub fn render_stream(name: &str, bytes: &[u8], opts: &Options) -> Result<Stream,
         let nb = Notebook::parse(&String::from_utf8_lossy(bytes)).map_err(Error::Parse)?;
         return Ok(Stream::new(cells(nb, opts), "nb", title, opts));
     }
-    let shown = &bytes[..bytes.len().min(TEXT_LIMIT)];
+    let delimiter = match ext.as_str() {
+        "tsv" => Some(b'\t'),
+        "csv" => Some(b','),
+        _ => None,
+    };
+    let limit = if delimiter.is_some() { table::INPUT_LIMIT } else { TEXT_LIMIT };
+    let shown = &bytes[..bytes.len().min(limit)];
     let text = decode(shown).ok_or(Error::Binary)?;
+    if let Some(delimiter) = delimiter {
+        let table = table::Stream::new(text, delimiter, shown.len() < bytes.len());
+        return Ok(Stream::new(Body::Table(table), "table", title, opts));
+    }
     let markdown = matches!(ext.as_str(), "md" | "markdown" | "mdown" | "mkd" | "mdx" | "rmd" | "qmd");
     if markdown && text.len() <= MARKDOWN_LIMIT {
         let (front, rest) = match markdown::front_matter(&text) {
@@ -212,6 +223,8 @@ pub struct Part {
 enum Body {
     /// A text file, highlighted in blocks; one part each.
     Text(highlight::Stream),
+    /// Rows in a CSV or TSV file.
+    Table(table::Stream),
     /// Notebook cells, rendered in waves; one part each.
     Cells(Cells),
     /// One part, and whether it may hold TeX.
@@ -263,6 +276,9 @@ impl Stream {
     /// last, so it typesets once all parts are in.
     fn tail(&self) -> String {
         let mut tail = String::new();
+        if self.layout == "table" {
+            tail.push_str("</tbody></table>");
+        }
         if let Some(note) = &self.note {
             let _ = write!(tail, r#"<span class="part note">{}</span>"#, escape(note));
         }
@@ -331,6 +347,13 @@ impl Iterator for Stream {
                 rows > 0
             }
             Body::Cells(cells) => cells.next(&mut html, &mut math, &mut images),
+            Body::Table(table) => {
+                let more = table.next(&mut html);
+                if !more {
+                    self.note = table.note();
+                }
+                more
+            }
             Body::Whole(whole) => match whole.take() {
                 Some((body, m)) => {
                     html.push_str(&body);
@@ -796,7 +819,11 @@ fn head(title: &str, opts: &Options, nonce: &str, layout: &str) -> String {
     // Hosts serve assets from a custom scheme (peek://); allow it by name.
     let assets = opts.asset_base.as_deref().map(escape).unwrap_or_default();
     let remote = if opts.remote_images { " https:" } else { "" };
-    let pre = if layout == "code" { r#"<pre class="hl">"# } else { "" };
+    let start = match layout {
+        "code" => r#"<pre class="hl">"#,
+        "table" => r#"<table class="delimited"><tbody>"#,
+        _ => "",
+    };
     format!(
         r#"<!doctype html>
 <html><head><meta charset="utf-8">
@@ -806,7 +833,7 @@ fn head(title: &str, opts: &Options, nonce: &str, layout: &str) -> String {
 <title>{title}</title>
 <style>{BASE_CSS}</style>
 </head><body><main class="{layout}">
-{pre}"#
+{start}"#
     )
 }
 
