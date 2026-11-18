@@ -262,6 +262,21 @@ impl MimeBundle {
     pub fn mimes(&self) -> impl Iterator<Item = &str> {
         self.0.keys().map(String::as_str)
     }
+
+    pub fn image_alt(&self) -> String {
+        const LIMIT: usize = 1024;
+        let Some(value) = self.0.get("text/plain") else { return String::new() };
+        let parts = value.as_array().map_or(std::slice::from_ref(value), Vec::as_slice);
+        let mut alt = String::new();
+        for text in parts.iter().filter_map(Value::as_str) {
+            let end = text.floor_char_boundary(LIMIT - alt.len());
+            alt.push_str(&text[..end]);
+            if end < text.len() || alt.len() == LIMIT {
+                break;
+            }
+        }
+        alt
+    }
 }
 
 /// Largest width or height Peek puts on an image, in CSS pixels. Sizes come

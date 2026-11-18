@@ -660,12 +660,13 @@ fn render_image(out: &mut String, found: &mut Found, ctx: &Ctx, data: &MimeBundl
         let _ = write!(size_attrs, r#" height="{h}""#);
     }
     let size = size_attrs;
+    let alt = escape(&data.image_alt());
     match linked {
         Some(url) => {
-            let _ = write!(out, r#"<img alt="" src="{}" loading="lazy" decoding="async"{size}>"#, escape(&url));
+            let _ = write!(out, r#"<img alt="{alt}" src="{}" loading="lazy" decoding="async"{size}>"#, escape(&url));
         }
         None => {
-            let _ = write!(out, r#"<img alt="" src="{}"{size}>"#, escape(&src));
+            let _ = write!(out, r#"<img alt="{alt}" src="{}"{size}>"#, escape(&src));
         }
     }
     true

@@ -218,6 +218,19 @@ fn jpeg_frame_supplies_image_size() {
     }
 }
 
+#[test]
+fn output_images_use_their_bundle_text_as_alt_text() {
+    let notebook = serde_json::json!({
+        "cells": [{"cell_type": "code", "source": "", "outputs": [
+            {"output_type": "display_data", "data": {
+                "image/png": "iVBORw0KGgo=", "text/plain": ["A plot ", "<with labels>"]
+            }}
+        ]}]
+    });
+    let output = render_notebook(&notebook.to_string(), &Options::default()).unwrap();
+    assert!(output.contains(r#"<img alt="A plot &lt;with labels&gt;""#));
+}
+
 /// With an image base, output images come apart as bytes and the page links
 /// them lazily, with their size, instead of embedding base64.
 #[test]
