@@ -11,24 +11,27 @@ Effort: **S** = hours, **M** = a day or two, **L** = more.
 - [ ] **"Allow Access…" in the real sandboxed app.** The folder picker, the security-scoped
   bookmark, and reopening a notebook later are untested. Only the headless harness has run.
   Needs a person.
-- [ ] **iOS.** Both iOS targets build, but nothing has run: not Quick Look in the Files app, not
-  the app.
+- [ ] **iOS.** The preview and thumbnail extensions build. Check both in Files on a device.
 - [ ] **Re-review of the last fixes.** Fable reviewed the last four feature commits (`1f6b195` to
   `12a08c3`). The fixes after that review (`4b75402`, `964f2c9`) are not re-reviewed.
 - [x] **`main` branch.** Created at the tip of `perf/fast-preview` (`3164ecb`).
 
 ## Product
 
-- [ ] **Quick Look thumbnails (M).** Finder shows a generic icon for `.ipynb`. A thumbnail
-  extension can reuse the renderer.
-- [ ] **nbformat 3 (S).** Old notebooks with `worksheets` fail to parse.
+- [x] **Quick Look thumbnails** (`4e0625a`). The macOS and iOS targets draw source
+  with CoreText. The macOS thumbnail API used Peek for code and Markdown.
+- [ ] **Notebook thumbnail precedence.** On macOS 27.2.1 the system supplied a plain JSON
+  thumbnail for `.ipynb`, even with an explicit notebook type. Check Finder and iOS Files.
+- [x] **nbformat 3** (`8c3aa84`). Peek reads the first worksheet. The test set includes
+  `legacy.ipynb`.
+- [ ] **The app.** <a id="the-app"></a>The Peek app is partly broken and out of scope for now.
 - [ ] **Links to other notebooks (S).** Links such as `other.ipynb` are cancelled. The app could
-  open them in a new window.
-- [x] **Web links in iOS Quick Look.** Not possible with a supported public API.
+  open them in a new window. Deferred to [The app](#the-app).
+- [x] **Web links in iOS Quick Look** (`0d29180`). Not possible with a supported public API.
   [Apple lists Today and iMessage for URL opening](https://developer.apple.com/documentation/foundation/nsextensioncontext/open(_:completionhandler:)).
   [The Quick Look preview extension API](https://developer.apple.com/documentation/quicklook)
   has no URL opener.
-- [ ] **Web links in the iOS app.** Deferred to The app.
+- [ ] **Web links in the iOS app.** Deferred to [The app](#the-app).
 
 ## More formats
 
@@ -61,7 +64,7 @@ pipeline, KaTeX, the web view). What is missing is a way in for each format.
   Look shows its own file card. `Makefile` is `public.make-source`. `LICENSE` and `README` are
   `public.plain-text`, which the system keeps.
 - [ ] **Files without an extension (app).** The app opens only `public.text`, so it cannot open
-  `Dockerfile` or `.gitignore`.
+  `Dockerfile` or `.gitignore`. Deferred to [The app](#the-app).
 - [x] **Text decoding.** UTF-8 with or without a byte order mark, UTF-16 with a byte order mark,
   else Latin-1. A NUL byte in the first 8 KB means binary. Not handled: UTF-16 without a byte
   order mark (counts as binary), other legacy encodings.
@@ -81,9 +84,8 @@ pipeline, KaTeX, the web view). What is missing is a way in for each format.
 - [x] **Review round 2** (`b7fbc2d`, `a8ddc4c`): the colour limit is checked before long
   lines, so a run of long lines no longer keeps the parser busy (4 MB line + 12 × 80 KB
   lines: 1.3 s → 13 ms); long IPython magic lines parse as in `run`.
-- [ ] **Grammar from a huge first line (S).** With no grammar for the extension, the first
-  line is matched against every grammar's first-line pattern: 240 ms for a 4 MB first line.
-  Match only its first few KB.
+- [x] **Grammar from a huge first line** (`c5b5ff4`, `ec2d6eb`). Peek matches at most
+  20,000 bytes of the first line.
 - [x] **Incremental rendering** (`e40b082`, `880167c`, `95743ad`). The first part (120 lines)
   renders at once; Quick Look shows it as soon as it is painted; the rest is highlighted in
   waves and streams into the same page request through the `peek://` scheme handler. Colours
@@ -135,54 +137,70 @@ pipeline, KaTeX, the web view). What is missing is a way in for each format.
   the bench now times the first part and all parts of the streaming path.
 - [x] **Samples expanded** (`c488675`): features that the samples lacked, from a review of every
   file. `JupyterNotebook.ipynb` and `Cargo.lock` not expanded.
-- [ ] **Empty files.** Not in the set yet.
+- [x] **Empty files** (`20917a8`). The file tests cover empty code, Markdown, logs and TSV.
+- [x] **New format samples.** `legacy.ipynb` (`8c3aa84`), `settings.plist` (`1ead2cf`),
+  `cells.py` (`6e89439`), and `geometry.ts` (`bbf87ef`).
 
 ### Formats
 
 - [x] **Source code.** All languages in the syntax set, same colors as notebooks.
-- [ ] **Line numbers (S).** Code files have none yet.
-- [ ] **`.ts` files.** macOS types `.ts` as an MPEG-2 video stream, so TypeScript files do not
-  reach Peek (`.tsx` does).
+- [x] **Line numbers** (`10ebab7`). The gutter shows one number per source line,
+  even if the line wraps. Copying code omits the gutter. The WebKit timing harness
+  matched the source text for 1 MB and 10 MB C++ files. One core benchmark run showed
+  similar first-part and total times.
+- [x] **`.ts` files** (`bbf87ef`). Peek claims the MPEG-TS type and highlights TypeScript
+  source. `qlmanage -p` started Peek for both a TypeScript file and an MPEG-TS clip.
+  Peek returned a binary-file error for the clip. Real `.ts` videos show the file card.
 - [x] **Markdown.** GitHub-flavoured tables and task lists, math, highlighted code blocks,
   relative images in the app. Another Markdown extension may win in Quick Look (see above).
 - [x] **Markdown front matter.** YAML (`---`) and TOML (`+++`) front matter shows as a
   highlighted block (`64f5298`). MDX `import`/`export` lines still show as paragraphs.
 - [x] **Config and data text.** JSON, YAML, TOML, INI, `.env`, XML as highlighted text.
-- [ ] **One-line JSON (S).** Pretty-print minified JSON. Lines over 20,000 bytes are plain text
-  (wrapped), so minified JSON has no colors. Needs key order kept (`serde_json`
-  `preserve_order`).
+- [x] **One-line JSON** (`037e44d`). Peek indents files with lines over 20,000 bytes.
+  It keeps the key order and number text. If the new text exceeds the size limit, it
+  shows the source with long lines wrapped.
 - [x] **Wrong grammars** (`64f5298`): `.s`/`.S` (was R), `.sass` (was Haml), `.fish` (was bash),
   `.h` (was Objective-C, now C++), `httpd.conf` (was nginx), `.ksh`, `.Containerfile`.
-- [ ] **Approximate grammars.** `.vb`, `.csh`, `.astro`, `.json5` and `haproxy.cfg` use a near
+- [ ] **Approximate grammars (later).** `.vb`, `.csh`, `.astro`, `.json5` and `haproxy.cfg` use a near
   grammar (VBScript, bash, HTML, JSON, INI); neither syntax set has a real one. JSON5 shows
   unquoted keys and single quotes as errors; HAProxy lines show as strings. A real grammar could
   be added as a `.sublime-syntax` file.
-- [ ] **Grammar faults in samples.** From the sample review: an unclosed quote or bracket spoils
+- [ ] **Grammar faults in samples (later).** From the sample review: an unclosed quote or bracket spoils
   the rest of `build.bat`, `ess-julia.el` and `common.scm`; `.el` and `.scm` use Common Lisp;
   Swift, PowerShell, Haskell and OCaml miss some function, variable and type classes.
-- [ ] **`.plist` (S).** Not claimed: binary plists would only show the file card.
-- [ ] **Tables (M).** CSV and TSV as a table, with a row limit for large files. App only for CSV:
-  Quick Look keeps CSV for its own table (TSV not checked).
-- [ ] **Notebook-like formats (M).** R Markdown (`.Rmd`), Quarto (`.qmd`), MyST Markdown, and
-  Jupytext percent scripts (`# %%` cells) rendered like notebooks.
-- [ ] **Other documents (S each).** LaTeX source (`.tex`), reStructuredText, diffs and patches
-  (with added and removed lines colored), logs (with ANSI colors).
-- [ ] **Thumbnails per format.** Ties in with the thumbnail item above: the first lines of a code
-  or Markdown file as its Finder icon.
+- [x] **`.plist`** (`1ead2cf`). Peek claims the type and converts binary plists to XML
+  within a size limit. `qlmanage -p` on macOS 27.2.1 used Peek for XML and binary plists.
+- [x] **Tables** (`e50a541`). Peek streams TSV and CSV tables with up to 2,000 rows and
+  aligns numbers to the right. `qlmanage -p` on macOS 27.2.1 started Peek for TSV.
+  The same check used the system preview for CSV.
+- [x] **Notebook-like formats** (`6e89439`). Percent scripts show code and Markdown cells.
+  R Markdown, Quarto and MyST code chunks show as notebook input cells. Files over 4 MB
+  show as source.
+- [x] **Logs with ANSI colours** (`ad04304`). ANSI colours carry across parts in
+  `.log` and `.txt` files. The colour size limit also applies to these files.
+- [x] **LaTeX and reStructuredText** (`011d7c6`). Verified that the `.tex` and `.rst`
+  samples show highlighted source.
+- [x] **Diffs and patches** (`2f82c9d`, `011d7c6`). Verified the inserted and deleted
+  colours in both sample formats.
+- [x] **Thumbnails per format** (`4e0625a`). Peek takes up to 40 lines of code, Markdown
+  source or notebook cell source. Notebooks over 16 MB use the system thumbnail.
 
 ## Rendering
 
-- [ ] **Raw HTML web images in Quick Look.** `<img src="https://…">` shows a broken-image icon.
-  Only Markdown images get the alt-text placeholder.
-- [ ] **JPEG size.** JPEGs without size metadata have no size up front, so the layout can jump.
-  Only PNG headers are read.
+- [x] **Raw HTML web images in Quick Look** (`5fd4217`). If an image fails to load,
+  Peek shows the missing-image placeholder. The page still blocks web image requests.
+- [x] **JPEG size** (`432977f`). When size metadata is absent, Peek reads the size
+  from the baseline or progressive JPEG header.
 - [ ] **Inline SVG and Markdown `data:` images.** They stay base64 in the HTML. Large SVG plots
   (matplotlib's SVG backend) bloat the page. Serve them apart like raster outputs.
-- [ ] **Huge outputs.** A 50 MB log or a giant HTML table renders in full. Jupyter truncates
-  these.
-- [ ] **Magic forms.** Not detected: `obj.attr = %foo`, `x = y = !z`, and `?obj` help lines.
+- [x] **Huge stream outputs** (`b9f6eb4`). Peek limits consecutive chunks of one notebook
+  stream to 1,000 lines or 128 KB and shows a note if it cuts the output.
+- [ ] **Huge HTML outputs.** Large HTML outputs, such as tables, still render in full.
+- [x] **IPython help lines** (`c4e952a`). Peek highlights `?obj`, `obj?` and `obj??`.
+- [ ] **Magic assignments.** `obj.attr = %foo` and `x = y = !z` still need support.
 - [ ] **Languages without a grammar.** Wolfram, SAS and Stata stay plain text.
-- [ ] **Alt text.** Output images have empty alt text (accessibility).
+- [x] **Alt text** (`d21410d`). Output images use the bundle's plain text when it is
+  available. Peek uses up to 1,024 bytes.
 
 ## Speed
 
@@ -195,17 +213,17 @@ pipeline, KaTeX, the web view). What is missing is a way in for each format.
   first part's next rendering update; on "parsed" alone the first screen is still blank.
   Fallback 100 ms after "parsed", for a view that gets no rendering updates off screen.
   WebKit start-up (about 60–80 ms) is still the floor.
-- [ ] **Not verified in real Quick Look.** The harness runs the same code in a window; Finder's
-  space bar and iOS Files need a person. In particular: whether rAF fires before Quick Look
-  shows the view (else the 100 ms fallback applies), and the extension's memory limit with a
-  128 MB file.
+- [ ] **Finder and iOS Files.** Check first paint and the extension's memory use with a
+  128 MB file. The first-paint check uses a WebKit harness. Format precedence checks use
+  `qlmanage`.
 
 ## Engineering
 
 - [ ] **Harnesses into the repo.** The Swift harnesses (image modes, attack fixtures, image
   benchmark) live in a scratch folder. As integration tests they would guard the security fixes
   against regressions.
-- [ ] **CI.** None yet.
+- [x] **CI** (`237809d`). GitHub Actions runs the Rust tests and builds the macOS
+  targets without signing. The tests and build passed locally.
 - [ ] **Bundle IDs and signing.** Still placeholders (see README).
 
 ## Done on this branch
