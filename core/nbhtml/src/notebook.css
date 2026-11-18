@@ -82,6 +82,7 @@ main.code .part.note {
 .hl .d { color: var(--hl-d); background: var(--hl-d-bg); }
 .output { min-width: 0; overflow-x: auto; }
 .output pre { margin: 0; padding: 4px 0; white-space: pre-wrap; word-break: break-word; }
+.output-note { color: var(--muted); }
 .output.stderr pre, .output.error pre { background: var(--stderr-bg); padding: 6px 10px; border-radius: 4px; }
 .output img { max-width: 100%; height: auto; display: block; background: #fff; }
 .output .latex { padding: 4px 0; }

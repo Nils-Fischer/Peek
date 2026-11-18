@@ -231,6 +231,24 @@ fn output_images_use_their_bundle_text_as_alt_text() {
     assert!(output.contains(r#"<img alt="A plot &lt;with labels&gt;""#));
 }
 
+#[test]
+fn long_stream_outputs_show_a_note_and_keep_later_outputs() {
+    for long in ["line\n".repeat(1_000), "é".repeat(65_536)] {
+        let notebook = serde_json::json!({
+            "cells": [{"cell_type": "code", "source": "", "outputs": [
+                {"output_type": "stream", "name": "stdout", "text": "start\n"},
+                {"output_type": "stream", "name": "stdout", "text": long + "omitted"},
+                {"output_type": "stream", "name": "stderr", "text": "later error"}
+            ]}]
+        });
+        let output = render_notebook(&notebook.to_string(), &Options::default()).unwrap();
+        assert!(output.contains("<pre>start\n"));
+        assert!(!output.contains("omitted"));
+        assert_eq!(output.matches("Some stream output was cut.").count(), 1);
+        assert!(output.contains("<pre>later error</pre>"));
+    }
+}
+
 /// With an image base, output images come apart as bytes and the page links
 /// them lazily, with their size, instead of embedding base64.
 #[test]

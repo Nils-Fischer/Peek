@@ -514,13 +514,14 @@ fn render_cell(out: &mut String, found: &mut Found, cell: &Cell, ctx: &Ctx) {
             let mut i = 0;
             while i < outputs.len() {
                 if let Output::Stream { name, text } = &outputs[i] {
-                    let mut joined = text.clone();
+                    let mut joined = StreamOutput::default();
+                    joined.push(text);
                     i += 1;
                     while let Some(Output::Stream { name: next, text }) = outputs.get(i) {
                         if next != name {
                             break;
                         }
-                        joined.push_str(text);
+                        joined.push(text);
                         i += 1;
                     }
                     render_stream_output(out, name, &joined);
@@ -550,7 +551,6 @@ fn code_input(out: &mut String, source: &str, lang: &str, count: Option<u64>) {
 
 fn render_output(out: &mut String, found: &mut Found, ctx: &Ctx, output: &Output) {
     match output {
-        Output::Stream { name, text } => render_stream_output(out, name, text),
         Output::ExecuteResult { data, metadata, execution_count } => {
             let _ = write!(
                 out,
@@ -577,20 +577,58 @@ fn render_output(out: &mut String, found: &mut Found, ctx: &Ctx, output: &Output
                 ansi::to_html(&text)
             );
         }
-        Output::Unknown => {}
+        Output::Stream { .. } | Output::Unknown => {}
     }
 }
 
-fn render_stream_output(out: &mut String, name: &StreamName, text: &str) {
+const OUTPUT_LINES: usize = 1_000;
+const OUTPUT_BYTES: usize = 128 << 10;
+
+#[derive(Default)]
+struct StreamOutput {
+    text: String,
+    lines: usize,
+    cut: bool,
+}
+
+impl StreamOutput {
+    fn push(&mut self, chunk: &str) {
+        if self.cut || chunk.is_empty() {
+            return;
+        }
+        let mut end = if self.lines == OUTPUT_LINES {
+            0
+        } else {
+            chunk.floor_char_boundary(OUTPUT_BYTES - self.text.len())
+        };
+        for (at, byte) in chunk.bytes().take(end).enumerate() {
+            if byte == b'\n' {
+                self.lines += 1;
+                if self.lines == OUTPUT_LINES {
+                    end = at + 1;
+                    break;
+                }
+            }
+        }
+        self.text.push_str(&chunk[..end]);
+        self.cut = end < chunk.len();
+    }
+}
+
+fn render_stream_output(out: &mut String, name: &StreamName, stream: &StreamOutput) {
     let class = match name {
         StreamName::Stdout | StreamName::Other => "stdout",
         StreamName::Stderr => "stderr",
     };
     let _ = write!(
         out,
-        r#"<div class="prompt"></div><div class="output stream {class}"><pre>{}</pre></div>"#,
-        ansi::to_html(text)
+        r#"<div class="prompt"></div><div class="output stream {class}"><pre>{}</pre>"#,
+        ansi::to_html(&stream.text)
     );
+    if stream.cut {
+        out.push_str(r#"<div class="output-note">Some stream output was cut.</div>"#);
+    }
+    out.push_str("</div>");
 }
 
 /// MIME types whose output needs JavaScript to show (widgets, interactive
@@ -809,7 +847,8 @@ fn estimate_height(cell: &Cell) -> usize {
             let outputs: usize = outputs
                 .iter()
                 .map(|o| match o {
-                    Output::Stream { text, .. } => lines(text) * CODE_LINE,
+                    Output::Stream { text, .. } => lines(&text[..text.floor_char_boundary(OUTPUT_BYTES)])
+                        .min(OUTPUT_LINES) * CODE_LINE,
                     Output::Error { traceback, .. } => traceback.iter().map(|t| lines(t)).sum::<usize>() * CODE_LINE,
                     Output::ExecuteResult { data, metadata, .. } | Output::DisplayData { data, metadata } => {
                         if let Some(mime) = data.mimes().find(|m| m.starts_with("image/")) {
