@@ -303,6 +303,8 @@ pub(crate) struct Block {
     pub html: String,
     /// Rows the block shows, for its estimated height.
     pub rows: usize,
+    /// New source lines that start in this block.
+    pub lines: usize,
     pub kind: Kind,
 }
 
@@ -398,7 +400,7 @@ impl Engine {
             (self.grammar, self.state) = (None, None);
             let mb = self.colours >> 20;
             let html = format!("Colours end here, after {mb} MB: more would take too much memory. The rest is plain text.");
-            self.done.push_back(Block { html, rows: 2, kind: Kind::Note });
+            self.done.push_back(Block { html, rows: 2, lines: 0, kind: Kind::Note });
         }
         if self.long.is_some() || line_at(text, self.pos).len() > LONG_LINE {
             return self.long_line(text);
@@ -429,7 +431,8 @@ impl Engine {
             }
         };
         for (html, r) in htmls.into_iter().zip(&ranges) {
-            self.done.push_back(Block { html, rows: rows(&text[r.clone()]), kind: Kind::Code });
+            let lines = rows(&text[r.clone()]);
+            self.done.push_back(Block { html, rows: lines, lines, kind: Kind::Code });
         }
         self.pos = at;
     }
@@ -448,7 +451,8 @@ impl Engine {
             cut -= 1;
         }
         let piece = &text[self.pos..cut];
-        self.done.push_back(Block { html: escape(piece), rows: piece.len().div_ceil(WRAP), kind: Kind::Long });
+        let lines = usize::from(self.pos == line.start);
+        self.done.push_back(Block { html: escape(piece), rows: piece.len().div_ceil(WRAP), lines, kind: Kind::Long });
         self.pos = cut;
         if cut < line.end {
             self.long = Some(line);

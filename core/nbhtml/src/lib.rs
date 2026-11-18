@@ -183,6 +183,7 @@ pub struct Stream {
     notify: Option<String>,
     math: bool,
     ended: bool,
+    line: usize,
     /// Shown at the end of a text file: it was cut at `TEXT_LIMIT`.
     note: Option<String>,
 }
@@ -231,7 +232,7 @@ impl Stream {
         let head = head(title, opts, &nonce, layout);
         let asset_base = opts.asset_base.clone();
         let notify = opts.notify.as_ref().map(|t| t.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect());
-        Stream { body, head: Some(head), nonce, layout, asset_base, notify, math: false, ended: false, note: None }
+        Stream { body, head: Some(head), nonce, layout, asset_base, notify, math: false, ended: false, line: 1, note: None }
     }
 
     /// All parts as one document.
@@ -293,9 +294,20 @@ impl Iterator for Stream {
                     let height = (block.rows as f64 * ROW_PX).ceil();
                     let _ = write!(
                         html,
-                        r#"<span class="{class}" style="contain-intrinsic-size:auto 0px auto {height}px">{}</span>"#,
-                        block.html
+                        r#"<span class="{class}" style="contain-intrinsic-size:auto 0px auto {height}px""#,
                     );
+                    if block.lines > 0 {
+                        html.push_str(r#" data-lines=""#);
+                        let _ = write!(html, "{}", self.line);
+                        for n in self.line + 1..self.line + block.lines {
+                            let _ = write!(html, "\n{n}");
+                        }
+                        self.line += block.lines;
+                        html.push('"');
+                    }
+                    html.push('>');
+                    html.push_str(&block.html);
+                    html.push_str("</span>");
                     rows += block.rows;
                     bytes += block.html.len();
                     if !first || rows >= FIRST_ROWS || bytes >= FIRST_HTML {

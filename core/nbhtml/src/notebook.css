@@ -54,12 +54,22 @@ main.code pre.hl {
 /* The file comes in parts (lib.rs `Stream`); off-screen parts skip layout
    and paint. A part is as wide as its longest line, so that its paint
    containment clips nothing; the page scrolls sideways. */
-main.code .part { display: block; width: max-content; min-width: 100%; content-visibility: auto; }
+main.code .part {
+  position: relative; display: block; width: max-content; min-width: 100%;
+  padding-inline-start: 9ch; content-visibility: auto;
+}
+/* Generated text keeps the numbers out of the code selection. */
+main.code .part[data-lines]::before {
+  content: attr(data-lines);
+  position: absolute; inset-block-start: 0; inset-inline-start: 0; width: 8ch;
+  white-space: pre; text-align: end; color: var(--muted);
+  -webkit-user-select: none; user-select: none;
+}
 /* Part of a line too long to highlight (minified code): plain, wrapped. */
 main.code .part.long { width: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 /* A note in a file: the colours end, or the file was cut. Not copied. */
 main.code .part.note {
-  margin: 12px 0; white-space: normal; -webkit-user-select: none; user-select: none;
+  margin: 12px 0; padding: 0; white-space: normal; -webkit-user-select: none; user-select: none;
   color: var(--muted); font: 13px/1.55 -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;
 }
 /* Highlight classes from highlight.rs: comment, string, number/constant,
