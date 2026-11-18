@@ -168,6 +168,48 @@ fn by_token(token: &str) -> Option<Grammar> {
     pick(&SYNTAXES).or_else(|| pick(&EXTRA))
 }
 
+pub(crate) fn thumbnail_file(text: &str, name: &str, count: usize) -> Vec<Vec<crate::thumbnail::Run>> {
+    thumbnail_lines(text, file_grammar(text, name), count)
+}
+
+pub(crate) fn thumbnail_cell(text: &str, lang: &str, count: usize) -> Vec<Vec<crate::thumbnail::Run>> {
+    thumbnail_lines(text, syntax_token(lang).and_then(|token| by_token(&token)), count)
+}
+
+fn thumbnail_lines(text: &str, grammar: Option<Grammar>, count: usize) -> Vec<Vec<crate::thumbnail::Run>> {
+    use crate::thumbnail::Run;
+
+    let mut state = grammar.map(|g| State::new(g.syntax));
+    text.split_inclusive('\n').take(count).map(|line| {
+        let source = line.trim_end_matches(['\r', '\n']);
+        let source = &source[..source.floor_char_boundary(512)];
+        let Some((state, grammar)) = state.as_mut().zip(grammar) else {
+            return vec![Run::new(source, "")];
+        };
+        if line.len() > LONG_LINE {
+            let _ = state.skip("\n", grammar.ss);
+            return vec![Run::new(source, "")];
+        }
+        let Ok(ops) = state.parse.parse_line(line, grammar.ss) else {
+            return vec![Run::new(source, "")];
+        };
+        let mut runs = Vec::new();
+        let mut pos = 0;
+        for (end, op) in ops {
+            let end = end.min(source.len());
+            if end > pos {
+                Run::append(&mut runs, &source[pos..end], class_of(&state.stack));
+                pos = end;
+            }
+            if state.stack.apply(&op).is_err() {
+                return vec![Run::new(source, "")];
+            }
+        }
+        Run::append(&mut runs, &source[pos..], class_of(&state.stack));
+        runs
+    }).collect()
+}
+
 /// Grammar names for files that the extension search gets wrong. For an
 /// extension that several grammars claim, syntect picks the last one: `.h`
 /// is Objective-C. Some extensions belong to a different language in the

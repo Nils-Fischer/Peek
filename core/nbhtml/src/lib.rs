@@ -15,6 +15,7 @@ mod ipynb;
 mod json;
 mod markdown;
 mod table;
+mod thumbnail;
 
 use base64::Engine;
 use rayon::prelude::*;
@@ -23,6 +24,8 @@ use ipynb::{Cell, MimeBundle, Notebook, Output, StreamName};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::fmt::Write;
+
+pub use thumbnail::thumbnail_json;
 
 /// Options for [`render_notebook`].
 #[derive(Debug, Default, Clone)]

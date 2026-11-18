@@ -51,6 +51,26 @@ pub unsafe extern "C" fn peek_render_file(
     }
 }
 
+/// Source lines and colours for a thumbnail. Returns null if there is no
+/// source to show. Free the JSON with [`peek_free_string`].
+///
+/// # Safety
+/// `bytes` must point to `len` readable bytes. `name` must be null or a valid
+/// NUL-terminated UTF-8 string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn peek_thumbnail_json(bytes: *const u8, len: usize, name: *const c_char) -> *mut c_char {
+    if bytes.is_null() {
+        return null_mut();
+    }
+    let outcome = catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: the caller's guarantees.
+        let bytes = unsafe { std::slice::from_raw_parts(bytes, len) };
+        let name = unsafe { opt_string(name) }.unwrap_or_default();
+        nbhtml::thumbnail_json(&name, bytes)
+    }));
+    outcome.ok().flatten().map_or(null_mut(), c_string)
+}
+
 /// # Safety
 /// As for [`peek_render_file`]; the slice lives as long as `bytes`.
 unsafe fn args<'a>(

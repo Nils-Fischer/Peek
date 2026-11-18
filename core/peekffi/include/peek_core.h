@@ -37,6 +37,11 @@ PeekRenderResult peek_render_file(const uint8_t *_Nullable bytes, size_t len,
 /// Free everything in a result from peek_render_file().
 void peek_free_result(PeekRenderResult result);
 
+/// JSON source lines and colours for a thumbnail, or NULL if unavailable.
+/// Free the JSON with peek_free_string().
+char *_Nullable peek_thumbnail_json(const uint8_t *_Nullable bytes, size_t len,
+                                    const char *_Nullable name);
+
 /// A file rendered in parts, so that its start shows before the rest is done.
 /// Joined in order, the parts are one HTML document; the first holds the
 /// document's head and first screen. It posts "parsed:<token>" and then

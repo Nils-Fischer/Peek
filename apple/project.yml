@@ -66,7 +66,7 @@ x-preview-extension: &previewExtension
       # Each type exactly: Quick Look gives a file to the system's own
       # preview when Peek lists only a parent type (see GAPS.md).
       # public.data: files without an extension (Dockerfile, .gitignore).
-      QLSupportedContentTypes: [
+      QLSupportedContentTypes: &previewContentTypes [
         org.jupyter.ipynb, app.peek.source-code, app.peek.markdown,
         net.daringfireball.markdown, public.json, public.geojson, public.yaml, public.toml,
         public.xml, com.apple.property-list, com.microsoft.ini, com.apple.log, public.patch-file,
@@ -80,6 +80,15 @@ x-preview-extension: &previewExtension
         public.assembly-source, com.sun.java-source, com.apple.rez-source, org.iso.sql,
         public.protobuf-source, public.css, public.data]
       QLSupportsSearchableItems: false
+
+x-thumbnail-extension: &thumbnailExtension
+  CFBundleDisplayName: Peek
+  NSExtension:
+    NSExtensionPointIdentifier: com.apple.quicklook.thumbnail
+    NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).ThumbnailProvider
+    NSExtensionAttributes:
+      QLSupportedContentTypes: *previewContentTypes
+      QLThumbnailMinimumDimension: 32
 
 # macOS: sign locally with the Apple Development certificate, no profiles.
 x-mac-signing: &macSigning
@@ -95,6 +104,7 @@ targets:
     sources: [Peek]
     dependencies:
       - target: PeekPreview
+      - target: PeekThumbnail
       - package: PeekKit
     settings:
       base:
@@ -136,12 +146,32 @@ targets:
         # WebKit's helper processes need it inside a sandboxed extension.
         com.apple.security.network.client: true
 
+  PeekThumbnail:
+    type: app-extension
+    platform: macOS
+    sources: [PeekThumbnail]
+    dependencies:
+      - package: PeekKit
+        product: PeekCoreFFI
+    settings:
+      base:
+        <<: *macSigning
+        PRODUCT_BUNDLE_IDENTIFIER: app.peek.Peek.Thumbnail
+    info:
+      path: Support/PeekThumbnail-macOS.plist
+      properties: *thumbnailExtension
+    entitlements:
+      path: Support/PeekThumbnail-macOS.entitlements
+      properties:
+        com.apple.security.app-sandbox: true
+
   Peek-iOS:
     type: application
     platform: iOS
     sources: [Peek]
     dependencies:
       - target: PeekPreview-iOS
+      - target: PeekThumbnail-iOS
       - package: PeekKit
     settings:
       base:
@@ -177,6 +207,24 @@ targets:
     info:
       path: Support/PeekPreview-iOS.plist
       properties: *previewExtension
+
+  PeekThumbnail-iOS:
+    type: app-extension
+    platform: iOS
+    sources: [PeekThumbnail]
+    dependencies:
+      - package: PeekKit
+        product: PeekCoreFFI
+    settings:
+      base:
+        PRODUCT_NAME: PeekThumbnail
+        PRODUCT_BUNDLE_IDENTIFIER: app.peek.Peek.Thumbnail
+        CODE_SIGN_STYLE: Automatic
+        TARGETED_DEVICE_FAMILY: "1,2"
+        EXCLUDED_ARCHS[sdk=iphonesimulator*]: x86_64
+    info:
+      path: Support/PeekThumbnail-iOS.plist
+      properties: *thumbnailExtension
 
 schemes:
   Peek:
