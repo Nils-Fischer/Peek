@@ -3,7 +3,21 @@
 // Then tell the web view that the page is painted (when the first part has
 // math, the renderer leaves this to us, so Quick Look shows no raw TeX). The
 // token, from this script's tag, names the document.
-const token = document.currentScript?.dataset.token ?? "";
+const peekScript = document.currentScript;
+const token = peekScript?.dataset.token ?? "";
+if (peekScript?.hasAttribute("data-image-fallback")) {
+  const placeholder = new URL("missing-image.svg", peekScript.src).href;
+  document.addEventListener("error", ({ target: image }) => {
+    if (!(image instanceof HTMLImageElement) || image.src === placeholder) return;
+    image.removeAttribute("srcset");
+    if (image.parentElement?.matches("picture")) {
+      for (const source of image.parentElement.querySelectorAll(":scope > source")) {
+        source.removeAttribute("srcset");
+      }
+    }
+    image.src = placeholder;
+  }, true);
+}
 document.addEventListener("DOMContentLoaded", () => {
   if (typeof renderMathInElement === "function") {
     const env = (name) => ({ left: `\\begin{${name}}`, right: `\\end{${name}}`, display: true });

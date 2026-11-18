@@ -210,6 +210,7 @@ pub struct Stream {
     nonce: String,
     layout: &'static str,
     asset_base: Option<String>,
+    early_script: bool,
     /// `Options::notify`, cleaned.
     notify: Option<String>,
     math: bool,
@@ -262,10 +263,11 @@ const ROW_PX: f64 = 20.8;
 impl Stream {
     fn new(body: Body, layout: &'static str, title: &str, opts: &Options) -> Stream {
         let nonce = nonce();
-        let head = head(title, opts, &nonce, layout);
         let asset_base = opts.asset_base.clone();
-        let notify = opts.notify.as_ref().map(|t| t.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect());
-        Stream { body, head: Some(head), nonce, layout, asset_base, notify, math: false, ended: false, line: 1, note: None }
+        let notify: Option<String> = opts.notify.as_ref().map(|t| t.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect());
+        let early_script = layout == "nb" && !opts.remote_images && asset_base.is_some();
+        let head = head(title, opts, &nonce, layout, early_script.then(|| notify.as_deref().unwrap_or_default()));
+        Stream { body, head: Some(head), nonce, layout, asset_base, early_script, notify, math: false, ended: false, line: 1, note: None }
     }
 
     /// All parts as one document.
@@ -296,10 +298,12 @@ impl Stream {
                 r#"
 <link rel="stylesheet" href="{base}katex/katex.min.css">
 <script defer nonce="{nonce}" src="{base}katex/katex.min.js"></script>
-<script defer nonce="{nonce}" src="{base}katex/contrib/auto-render.min.js"></script>
-<script defer nonce="{nonce}" src="{base}peek.js" data-token="{token}"></script>"#,
-                token = self.notify.as_deref().unwrap_or_default()
+<script defer nonce="{nonce}" src="{base}katex/contrib/auto-render.min.js"></script>"#,
             );
+            if !self.early_script {
+                let token = self.notify.as_deref().unwrap_or_default();
+                let _ = write!(tail, r#"<script defer nonce="{nonce}" src="{base}peek.js" data-token="{token}"></script>"#);
+            }
         }
         tail.push_str("</body></html>\n");
         tail
@@ -866,13 +870,16 @@ fn latex_as_display(tex: &str) -> String {
 
 /// The start of a document, up to its first part. `layout` is the class of
 /// `<main>`: `nb` (a column of cells or Markdown) or `code` (a whole file,
-/// without a frame). Scripts and their styles come in the tail
-/// ([`Stream::tail`]): only then is it known whether a part holds math.
-fn head(title: &str, opts: &Options, nonce: &str, layout: &str) -> String {
+/// without a frame). Load the image error handler before the first image.
+/// KaTeX comes in the tail, when the renderer knows if the page has math.
+fn head(title: &str, opts: &Options, nonce: &str, layout: &str, image_fallback: Option<&str>) -> String {
     let title = escape(title);
     // Hosts serve assets from a custom scheme (peek://); allow it by name.
     let assets = opts.asset_base.as_deref().map(escape).unwrap_or_default();
     let remote = if opts.remote_images { " https:" } else { "" };
+    let script = image_fallback.map_or_else(String::new, |token| {
+        format!(r#"<script nonce="{nonce}" src="{assets}peek.js" data-token="{token}" data-image-fallback></script>"#)
+    });
     let start = match layout {
         "code" => r#"<pre class="hl">"#,
         "table" => r#"<table class="delimited"><tbody>"#,
@@ -886,6 +893,7 @@ fn head(title: &str, opts: &Options, nonce: &str, layout: &str) -> String {
 <meta name="color-scheme" content="light dark">
 <title>{title}</title>
 <style>{BASE_CSS}</style>
+{script}
 </head><body><main class="{layout}">
 {start}"#
     )
