@@ -59,7 +59,7 @@ fn every_sample_renders_and_code_is_highlighted() {
                 html.contains(r#"<div class="md">"#)
             }
             // A span with one of the highlight classes (highlight.rs).
-            _ => html.contains(r#"<pre class="hl">"#)
+            _ => html.contains(r#"<pre class="hl""#)
                 && "csnkftvghid".chars().any(|c| html.contains(&format!(r#"<span class="{c}">"#))),
         };
         if !ok {

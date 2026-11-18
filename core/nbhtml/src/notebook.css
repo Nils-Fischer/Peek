@@ -46,7 +46,7 @@ pre, code { font: 12.5px/1.45 ui-monospace, "SF Mono", Menlo, monospace; }
   border: 1px solid var(--border); border-radius: 6px; overflow-x: auto;
 }
 /* render_file: a whole code file, on the page itself, without a frame. */
-main.code { padding: 28px 32px 40px; }
+main.code { padding: 16px 20px 32px 12px; }
 main.code pre.hl {
   padding: 0; background: none; border: 0; border-radius: 0; overflow: visible;
   font-size: 13px; line-height: 1.6; tab-size: 4;
@@ -56,12 +56,12 @@ main.code pre.hl {
    containment clips nothing; the page scrolls sideways. */
 main.code .part {
   position: relative; display: block; width: max-content; min-width: 100%;
-  padding-inline-start: 9ch; content-visibility: auto;
+  padding-inline-start: calc(var(--gutter, 4ch) + 2ch); content-visibility: auto;
 }
 /* Generated text keeps the numbers out of the code selection. */
 main.code .part[data-lines]::before {
   content: attr(data-lines);
-  position: absolute; inset-block-start: 0; inset-inline-start: 0; width: 8ch;
+  position: absolute; inset-block-start: 0; inset-inline-start: 0; width: var(--gutter, 4ch);
   white-space: pre; text-align: end; color: var(--muted);
   -webkit-user-select: none; user-select: none;
 }

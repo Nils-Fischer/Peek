@@ -196,7 +196,16 @@ pub fn render_stream(name: &str, bytes: &[u8], opts: &Options) -> Result<Stream,
     } else {
         text
     };
+    // The gutter is as wide as the last line number it shows.
+    let lines = text.bytes().filter(|&b| b == b'\n').count() + 1;
+    let digits = lines.min(GUTTER_LINES).to_string().len().max(2);
     let mut stream = Stream::new(Body::Text(highlight::file_stream(text, name)), "code", title, opts);
+    if let Some(head) = &mut stream.head
+        && head.ends_with(r#"<pre class="hl">"#)
+    {
+        head.truncate(head.len() - 1);
+        let _ = write!(head, r#" style="--gutter:{digits}ch">"#);
+    }
     if shown.len() < bytes.len() {
         let mb = |n: usize| n as f64 / f64::from(1 << 20);
         stream.note = Some(format!("Showing the first {:.0} MB of {:.0} MB.", mb(shown.len()), mb(bytes.len())));
