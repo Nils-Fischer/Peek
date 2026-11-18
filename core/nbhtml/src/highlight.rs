@@ -125,6 +125,12 @@ pub(crate) fn file_stream(text: String, name: &str) -> Stream {
     let ansi = name.rsplit_once('.').is_some_and(|(_, ext)| {
         (ext.eq_ignore_ascii_case("log") || ext.eq_ignore_ascii_case("txt")) && text.contains("\x1b[")
     });
+    // A `\r` writes over the text before it on the same line, which may be
+    // in an earlier block: apply them to the whole text first.
+    let text = match ansi.then(|| crate::ansi::apply_carriage_returns(&text)) {
+        Some(std::borrow::Cow::Owned(applied)) => applied,
+        _ => text,
+    };
     let grammar = if ansi { None } else { file_grammar(&text, name) };
     let mut engine = Engine::new(grammar, FIRST, CHUNK, COLOURS);
     engine.ansi = ansi.then(crate::ansi::Renderer::default);

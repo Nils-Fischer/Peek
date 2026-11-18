@@ -5,6 +5,8 @@ pub(crate) fn indent(text: &str) -> Option<String> {
     let limit = text.len().saturating_add(16 << 20).min(crate::TEXT_LIMIT);
     let mut out = Vec::with_capacity(text.len());
     let (mut at, mut depth, mut pending) = (0, 0usize, false);
+    // The last token other than white space: `{` or `[`, or a `//` comment.
+    let (mut after_open, mut after_comment) = (false, false);
     while let Some(&byte) = input.get(at) {
         if pending && byte.is_ascii_whitespace() {
             at += 1;
@@ -15,7 +17,8 @@ pub(crate) fn indent(text: &str) -> Option<String> {
             while out.last().is_some_and(u8::is_ascii_whitespace) {
                 out.pop();
             }
-            if !out.is_empty() && !matches!(out.last(), Some(b'{' | b'[')) {
+            // A line comment must keep its line end, or it hides the bracket.
+            if after_comment || (!out.is_empty() && !after_open) {
                 new_line(&mut out, depth);
             }
         } else if pending {
@@ -33,6 +36,10 @@ pub(crate) fn indent(text: &str) -> Option<String> {
         };
         if out.len() + len > limit {
             return None;
+        }
+        if !byte.is_ascii_whitespace() {
+            after_open = matches!(byte, b'{' | b'[');
+            after_comment = input[at..].starts_with(b"//");
         }
         out.extend_from_slice(&input[at..at + len]);
         at += len;

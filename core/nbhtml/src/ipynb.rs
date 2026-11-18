@@ -21,18 +21,15 @@ impl Notebook {
             #[serde(default)]
             nbformat: Value,
             cells: Option<Vec<Cell>>,
-            #[serde(default)]
-            worksheets: Value,
+            #[serde(default, deserialize_with = "first_sheet")]
+            worksheets: Option<Sheet<Value>>,
             #[serde(default)]
             metadata: NotebookMetadata,
         }
 
-        let File { nbformat, cells, mut worksheets, metadata } = serde_json::from_str(json)?;
+        let File { nbformat, cells, worksheets, metadata } = serde_json::from_str(json)?;
         let cells = if nbformat.as_u64() == Some(3) {
-            let mut cells = worksheets.get_mut(0).map_or_else(
-                || Value::Array(Vec::new()),
-                |sheet| sheet.get_mut("cells").map_or(Value::Null, Value::take),
-            );
+            let mut cells = worksheets.map_or(Value::Array(Vec::new()), |sheet| sheet.cells);
             if let Some(cells) = cells.as_array_mut() {
                 for cell in cells {
                     upgrade_cell(cell);
@@ -46,7 +43,45 @@ impl Notebook {
     }
 }
 
-/// Read a script whose top-level comments mark cells.
+/// The cells of an nbformat 3 worksheet.
+#[derive(Deserialize)]
+pub(crate) struct Sheet<T> {
+    #[serde(default)]
+    pub cells: T,
+}
+
+/// The first worksheet of an nbformat 3 notebook. Peek shows only that one;
+/// the others are skipped without being kept in memory.
+pub(crate) fn first_sheet<'de, D, T>(d: D) -> Result<Option<Sheet<T>>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de> + Default,
+{
+    struct First<T>(std::marker::PhantomData<T>);
+    impl<'de, T: Deserialize<'de> + Default> serde::de::Visitor<'de> for First<T> {
+        type Value = Option<Sheet<T>>;
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("a list of worksheets")
+        }
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+            let first = seq.next_element()?;
+            while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+            Ok(first)
+        }
+        fn visit_unit<E>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+    }
+    d.deserialize_any(First(std::marker::PhantomData))
+}
+
+/// Most cells a script may split into; a file with more shows as plain
+/// code, so that marker lines alone cannot make a huge page.
+const SCRIPT_CELLS: usize = 2_000;
+
+/// Read a script whose top-level comments mark cells (Jupytext's percent
+/// format: `# %%`, `# %% [markdown]`, `# %% Title [markdown]`). In Python,
+/// marker lines inside triple-quoted strings do not count.
 pub(crate) fn percent_script(ext: &str, text: &str) -> Option<Notebook> {
     let lang = match ext {
         "py" | "pyw" | "pyi" => "python",
@@ -62,29 +97,68 @@ pub(crate) fn percent_script(ext: &str, text: &str) -> Option<Notebook> {
         if !tail.is_empty() && !tail.starts_with(char::is_whitespace) {
             return None;
         }
-        Some(tail.split_whitespace().next() == Some("[markdown]"))
+        Some(tail.split_whitespace().any(|word| matches!(word, "[markdown]" | "[md]")))
     };
+    let mut string: Option<&str> = None;
     let mut offset = 0;
     let mut start = 0;
     let mut kind = None;
     let mut cells = Vec::new();
+    let push = |cells: &mut Vec<Cell>, source: &str, markdown: bool| {
+        if !source.trim().is_empty() {
+            cells.push(script_cell(source, markdown));
+        }
+    };
     for line in text.split_inclusive('\n') {
-        if let Some(markdown) = marker(line) {
-            let source = &text[start..offset];
-            if kind.is_some() || !source.trim().is_empty() {
-                cells.push(script_cell(source, kind.unwrap_or(false)));
+        if string.is_none()
+            && let Some(markdown) = marker(line)
+        {
+            push(&mut cells, &text[start..offset], kind.unwrap_or(false));
+            if cells.len() > SCRIPT_CELLS {
+                return None;
             }
             start = offset + line.len();
             kind = Some(markdown);
+        } else if lang == "python" {
+            string = triple_quotes(line, string);
         }
         offset += line.len();
     }
-    cells.push(script_cell(&text[start..], kind?));
+    push(&mut cells, &text[start..], kind?);
     let metadata = NotebookMetadata {
         language_info: Some(LanguageInfo { name: lang.into() }),
         ..NotebookMetadata::default()
     };
     Some(Notebook { cells, metadata })
+}
+
+/// The triple-quoted Python string that is open after `line`, given the
+/// one open before it. Approximate: enough to find marker lines in strings.
+fn triple_quotes<'a>(line: &str, mut open: Option<&'a str>) -> Option<&'a str> {
+    let mut rest = line;
+    loop {
+        match open {
+            Some(quote) => match rest.find(quote) {
+                Some(at) => {
+                    rest = &rest[at + 3..];
+                    open = None;
+                }
+                None => return open,
+            },
+            None => {
+                let next = ["\"\"\"", "'''", "#"].into_iter()
+                    .filter_map(|token| Some((rest.find(token)?, token)))
+                    .min();
+                match next {
+                    Some((_, "#")) | None => return None,
+                    Some((at, quote)) => {
+                        rest = &rest[at + 3..];
+                        open = Some(if quote == "'''" { "'''" } else { "\"\"\"" });
+                    }
+                }
+            }
+        }
+    }
 }
 
 fn script_cell(source: &str, markdown: bool) -> Cell {
@@ -120,9 +194,22 @@ fn upgrade_cell(cell: &mut Value) {
             cell.insert("cell_type".into(), "markdown".into());
             cell.insert("source".into(), format!("{} {heading}", "#".repeat(level as usize)).into());
         }
+        // Raw HTML is valid Markdown; it is cleaned like any Markdown cell.
+        Some("html") => {
+            cell.insert("cell_type".into(), "markdown".into());
+        }
         _ => {}
     }
 }
+
+/// nbformat 3 short output keys and their MIME types. Keys that are
+/// already MIME types (`text/html`) are kept as they are.
+const SHORT_KEYS: [(&str, &str); 9] = [
+    ("png", "image/png"), ("jpeg", "image/jpeg"), ("svg", "image/svg+xml"),
+    ("html", "text/html"), ("latex", "text/latex"), ("text", "text/plain"),
+    ("javascript", "application/javascript"), ("json", "application/json"),
+    ("pdf", "application/pdf"),
+];
 
 fn upgrade_output(output: &mut serde_json::Map<String, Value>) {
     match output.get("output_type").and_then(Value::as_str) {
@@ -132,16 +219,18 @@ fn upgrade_output(output: &mut serde_json::Map<String, Value>) {
                 rename(output, "prompt_number", "execution_count");
             }
             let mut data = serde_json::Map::new();
-            for (key, mime) in [
-                ("png", "image/png"), ("jpeg", "image/jpeg"), ("svg", "image/svg+xml"),
-                ("html", "text/html"), ("latex", "text/latex"), ("text", "text/plain"),
-                ("javascript", "application/javascript"), ("json", "application/json"),
-            ] {
+            for (key, mime) in SHORT_KEYS {
                 if let Some(value) = output.remove(key) {
                     data.insert(mime.into(), value);
                 }
                 if let Some(metadata) = output.get_mut("metadata").and_then(Value::as_object_mut) {
                     rename(metadata, key, mime);
+                }
+            }
+            let mimes: Vec<String> = output.keys().filter(|key| key.contains('/')).cloned().collect();
+            for mime in mimes {
+                if let Some(value) = output.remove(&mime) {
+                    data.insert(mime, value);
                 }
             }
             output.insert("data".into(), Value::Object(data));
@@ -294,7 +383,7 @@ pub fn image_size(metadata: &HashMap<String, Value>, mime: &str) -> (Option<u32>
     (side("width"), side("height"))
 }
 
-fn join(v: &Value) -> Option<String> {
+pub(crate) fn join(v: &Value) -> Option<String> {
     match v {
         Value::String(s) => Some(s.clone()),
         Value::Array(parts) => Some(parts.iter().filter_map(Value::as_str).collect()),

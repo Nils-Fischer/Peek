@@ -1,8 +1,10 @@
 use std::collections::BTreeMap;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
-use crate::{BASE_CSS, Cell, Notebook, decode, highlight, is_mpeg_ts, notebook_language};
+use crate::ipynb::{NotebookMetadata, Sheet, first_sheet, join};
+use crate::{BASE_CSS, decode, highlight, is_mpeg_ts, metadata_language};
 
 const LINES: usize = 40;
 const TEXT_LIMIT: usize = 128 << 10;
@@ -58,6 +60,29 @@ impl Palette {
     }
 }
 
+/// What a notebook thumbnail draws: cell types and sources. Outputs and
+/// metadata other than the language are skipped, not kept in memory.
+#[derive(Deserialize)]
+struct SourceFile {
+    #[serde(default)]
+    cells: Vec<SourceCell>,
+    #[serde(default, deserialize_with = "first_sheet")]
+    worksheets: Option<Sheet<Vec<SourceCell>>>,
+    #[serde(default)]
+    metadata: NotebookMetadata,
+}
+
+#[derive(Deserialize)]
+struct SourceCell {
+    #[serde(default)]
+    cell_type: String,
+    #[serde(default)]
+    source: Value,
+    /// nbformat 3 code cells.
+    #[serde(default)]
+    input: Value,
+}
+
 /// Return up to 40 source lines with highlight classes and preview colours.
 pub fn thumbnail_json(name: &str, bytes: &[u8]) -> Option<String> {
     let ext = name.rsplit_once('.').map_or("", |(_, ext)| ext).to_ascii_lowercase();
@@ -65,16 +90,22 @@ pub fn thumbnail_json(name: &str, bytes: &[u8]) -> Option<String> {
         if bytes.len() > NOTEBOOK_LIMIT {
             return None;
         }
-        let nb = Notebook::parse(&String::from_utf8_lossy(bytes)).ok()?;
-        let lang = notebook_language(&nb);
+        let notebook: SourceFile = serde_json::from_str(&String::from_utf8_lossy(bytes)).ok()?;
+        let lang = metadata_language(&notebook.metadata);
+        let cells = match notebook.worksheets {
+            Some(sheet) if notebook.cells.is_empty() => sheet.cells,
+            _ => notebook.cells,
+        };
         let mut lines = Vec::new();
-        for cell in &nb.cells {
-            let (source, lang) = match cell {
-                Cell::Code { source, .. } => (source, lang.as_str()),
-                Cell::Markdown { source, .. } => (source, "markdown"),
-                Cell::Raw { source } => (source, ""),
-                Cell::Unknown => continue,
+        for cell in &cells {
+            let source = join(if cell.source.is_null() { &cell.input } else { &cell.source }).unwrap_or_default();
+            let lang = match cell.cell_type.as_str() {
+                "code" => lang.as_str(),
+                "markdown" | "heading" => "markdown",
+                "raw" | "html" => "",
+                _ => continue,
             };
+            let source = &source;
             if source.trim().is_empty() {
                 continue;
             }

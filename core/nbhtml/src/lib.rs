@@ -184,6 +184,11 @@ pub fn render_stream(name: &str, bytes: &[u8], opts: &Options) -> Result<Stream,
     {
         return Ok(Stream::new(cells(nb, opts), "nb", title, opts));
     }
+    // Old Mac text ends its lines with CR only; WebKit shows them as lines,
+    // so the parser and the line numbers must see them too.
+    // (Not in ANSI logs: there a `\r` writes over the line.)
+    let cr_only = !text.contains('\n') && text.contains('\r') && !text.contains("\x1b[");
+    let text = if cr_only { text.replace('\r', "\n") } else { text };
     let text = if matches!(ext.as_str(), "json" | "geojson" | "jsonc" | "json5")
         && text.split_inclusive('\n').any(|line| line.len() > highlight::LONG_LINE)
     {
@@ -257,6 +262,10 @@ fn shown_js(token: &str) -> String {
 /// that line's blocks, which cost little.
 const FIRST_ROWS: usize = 60;
 const FIRST_HTML: usize = 16 << 10;
+/// Lines that get a number. Each number is text in the page, so a file of
+/// many short lines (such as a log of blank lines) would grow without end;
+/// after this many lines, the gutter stays empty.
+const GUTTER_LINES: usize = 1_000_000;
 /// Height of a row of code in a file, in px (`main.code pre.hl`: 13px × 1.6).
 const ROW_PX: f64 = 20.8;
 
@@ -336,7 +345,7 @@ impl Iterator for Stream {
                         html,
                         r#"<span class="{class}" style="contain-intrinsic-size:auto 0px auto {height}px""#,
                     );
-                    if block.lines > 0 {
+                    if block.lines > 0 && self.line <= GUTTER_LINES {
                         html.push_str(r#" data-lines=""#);
                         let _ = write!(html, "{}", self.line);
                         for n in self.line + 1..self.line + block.lines {
@@ -466,14 +475,31 @@ fn decode(bytes: &[u8]) -> Option<String> {
     })
 }
 
-fn is_mpeg_ts(bytes: &[u8]) -> bool {
+/// Whether a `.ts` file is an MPEG transport stream (video), not
+/// TypeScript. Video has a sync byte (0x47) every 188 bytes from some start
+/// in the first packet, and bytes that are not UTF-8 text. Both must hold:
+/// TypeScript can have `G` at those places, and a recording may start in
+/// the middle of a packet.
+pub(crate) fn is_mpeg_ts(bytes: &[u8]) -> bool {
     const PACKET: usize = 188;
-    bytes.get(..3 * PACKET)
-        .is_some_and(|packets| packets.chunks_exact(PACKET).all(|packet| packet[0] == 0x47))
+    let head = &bytes[..bytes.len().min(8 * PACKET)];
+    let text = match std::str::from_utf8(head) {
+        Ok(_) => !head.contains(&0),
+        Err(e) => e.error_len().is_none() && !head[..e.valid_up_to()].contains(&0),
+    };
+    let packets = (head.len() / PACKET).max(1);
+    let synced = (0..PACKET.min(head.len())).any(|start| {
+        let marks: Vec<_> = (start..head.len()).step_by(PACKET).collect();
+        marks.len() >= packets.min(2) && marks.iter().all(|&at| head[at] == 0x47)
+    });
+    !text && synced
 }
 
 fn notebook_language(nb: &Notebook) -> String {
-    let m = &nb.metadata;
+    metadata_language(&nb.metadata)
+}
+
+fn metadata_language(m: &ipynb::NotebookMetadata) -> String {
     let name = m
         .language_info
         .as_ref()
@@ -747,7 +773,7 @@ fn jpeg_size(jpeg: &[u8]) -> Option<(u32, u32)> {
             return None;
         }
         let segment = payload.get(..length)?;
-        if matches!(marker, 0xc0 | 0xc2) {
+        if matches!(marker, 0xc0 | 0xc2) && length >= 8 {
             let side = |at| {
                 let value = u16::from_be_bytes(segment.get(at..at + 2)?.try_into().ok()?) as u32;
                 (value > 0).then(|| value.min(ipynb::MAX_SIDE as u32))
@@ -822,7 +848,7 @@ fn render_needs_js(out: &mut String, found: &mut Found, ctx: &Ctx, data: &MimeBu
     let text = data.text("text/plain").filter(|t| {
         let head = t.trim_start();
         let name_end = head.find(|c: char| !(c.is_alphanumeric() || c == '_' || c == '.'));
-        !matches!(name_end.map(|i| &head[i..i + 1]), Some("(")) && !head.starts_with('<')
+        !name_end.is_some_and(|i| head[i..].starts_with('(')) && !head.starts_with('<')
     });
     match text {
         Some(text) => {
@@ -844,11 +870,22 @@ fn estimate_height(cell: &Cell) -> usize {
         Cell::Markdown { source, .. } => lines(source) * TEXT_LINE,
         Cell::Raw { source } => lines(source) * CODE_LINE + 20,
         Cell::Code { source, outputs, .. } => {
-            let outputs: usize = outputs
+            // Chunks of a stream merge, and the merged text is cut at
+            // OUTPUT_LINES (see `StreamOutput`): count their lines together.
+            let (mut stdout, mut stderr) = (0usize, 0usize);
+            for o in outputs {
+                if let Output::Stream { name, text } = o {
+                    let count = if *name == StreamName::Stderr { &mut stderr } else { &mut stdout };
+                    if *count < OUTPUT_LINES {
+                        *count += lines(&text[..text.floor_char_boundary(OUTPUT_BYTES)]);
+                    }
+                }
+            }
+            let streams = (stdout.min(OUTPUT_LINES) + stderr.min(OUTPUT_LINES)) * CODE_LINE;
+            let outputs: usize = streams + outputs
                 .iter()
                 .map(|o| match o {
-                    Output::Stream { text, .. } => lines(&text[..text.floor_char_boundary(OUTPUT_BYTES)])
-                        .min(OUTPUT_LINES) * CODE_LINE,
+                    Output::Stream { .. } => 0,
                     Output::Error { traceback, .. } => traceback.iter().map(|t| lines(t)).sum::<usize>() * CODE_LINE,
                     Output::ExecuteResult { data, metadata, .. } | Output::DisplayData { data, metadata } => {
                         if let Some(mime) = data.mimes().find(|m| m.starts_with("image/")) {
@@ -861,7 +898,7 @@ fn estimate_height(cell: &Cell) -> usize {
                     }
                     Output::Unknown => 0,
                 })
-                .sum();
+                .sum::<usize>();
             lines(source) * CODE_LINE + 20 + outputs
         }
         Cell::Unknown => 0,

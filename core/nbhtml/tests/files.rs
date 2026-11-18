@@ -159,12 +159,18 @@ fn ts_files_can_be_code_or_video() {
     let code = html("geometry.ts", include_bytes!("samples/geometry.ts"));
     assert!(code.contains(r#"<span class="k">interface</span>"#));
 
-    let mut video = [b'x'; 188 * 4];
+    // Null packets (0x47 0x1F 0xFF 0x10, then 0xFF), from the middle of a
+    // packet, as a recording can start.
+    let mut video = vec![0xFF; 188 * 8];
     for packet in video.chunks_exact_mut(188) {
-        packet[0] = 0x47;
+        packet[..4].copy_from_slice(&[0x47, 0x1F, 0xFF, 0x10]);
     }
-    let result = render_file("video.ts", &video, &Options::default());
+    let result = render_file("video.ts", &video[50..], &Options::default());
     assert!(matches!(result, Err(nbhtml::Error::Binary)));
+
+    // TypeScript with `G` every 188 bytes is still code.
+    let code: String = (0..4).map(|_| format!("{:<187}\n", "GET();")).collect();
+    assert!(html("api.ts", code.as_bytes()).contains("GET"));
 }
 
 #[test]

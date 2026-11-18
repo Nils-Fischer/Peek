@@ -213,16 +213,33 @@ impl Renderer {
     }
 }
 
-fn apply_carriage_returns(s: &str) -> Cow<'_, str> {
+/// Text after carriage returns, as a terminal shows it: on each line,
+/// only the text after the last `\r` is left (progress bars). The escape
+/// codes of the text that is written over still apply, so they are kept.
+pub(crate) fn apply_carriage_returns(s: &str) -> Cow<'_, str> {
     if !s.contains('\r') {
         return Cow::Borrowed(s);
     }
-    s.split('\n')
-        .map(|line| {
-            let line = line.strip_suffix('\r').unwrap_or(line);
-            line.rsplit('\r').next().unwrap_or(line)
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
-        .into()
+    let mut out = String::with_capacity(s.len());
+    for (i, line) in s.split('\n').enumerate() {
+        if i > 0 {
+            out.push('\n');
+        }
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        let (over, last) = line.rsplit_once('\r').unwrap_or(("", line));
+        keep_escapes(&mut out, over);
+        out.push_str(last);
+    }
+    out.into()
+}
+
+/// The `ESC [ … final` sequences in `text`, in order.
+fn keep_escapes(out: &mut String, text: &str) {
+    let mut rest = text;
+    while let Some(at) = rest.find("\x1b[") {
+        let tail = &rest[at + 2..];
+        let end = tail.find(|c| ('\x40'..='\x7e').contains(&c)).map_or(tail.len(), |i| i + 1);
+        out.push_str(&rest[at..at + 2 + end]);
+        rest = &tail[end..];
+    }
 }

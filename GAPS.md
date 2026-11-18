@@ -84,6 +84,18 @@ pipeline, KaTeX, the web view). What is missing is a way in for each format.
 - [x] **Review round 2** (`b7fbc2d`, `a8ddc4c`): the colour limit is checked before long
   lines, so a run of long lines no longer keeps the parser busy (4 MB line + 12 × 80 KB
   lines: 1.3 s → 13 ms); long IPython magic lines parse as in `run`.
+- [x] **Review round 3** (of the Quick Look format work): tables stop at 20,000 cells (a
+  0.5 MB TSV with 128 columns used 903 MB in WebKit); line numbers stop after 1,000,000
+  lines (a 128 MB file of blank lines made 1.27 GB of HTML, now 135 MB); notebook
+  thumbnails read only cell sources and the first worksheet; percent scripts skip empty
+  cells, show as code above 2,000 cells, ignore markers in Python triple-quoted strings
+  and read `# %% Title [markdown]`; nbformat 3 HTML cells and MIME-keyed outputs show; no
+  UTF-8 panic in the fallback for outputs that need JavaScript; `.ts` is video only when it
+  has sync bytes *and* is not UTF-8 text; JSONC line comments keep their line end; in logs,
+  `\r` is applied to the whole text and keeps the escape codes it writes over; CR-only
+  files get lines; stream cells estimate the height of the cut text; the image fallback
+  checks `currentSrc` (srcset); a table cut at 4 MB keeps its last whole row; the JPEG
+  frame header must be complete.
 - [x] **Grammar from a huge first line** (`c5b5ff4`, `ec2d6eb`). Peek matches at most
   20,000 bytes of the first line.
 - [x] **Incremental rendering** (`e40b082`, `880167c`, `95743ad`). The first part (120 lines)
@@ -159,6 +171,9 @@ pipeline, KaTeX, the web view). What is missing is a way in for each format.
 - [x] **One-line JSON** (`037e44d`). Peek indents files with lines over 20,000 bytes.
   It keeps the key order and number text. If the new text exceeds the size limit, it
   shows the source with long lines wrapped.
+  **Cost (not fixed):** the indented copy is made before the first part, so a 50 MB file
+  shows after about 85 ms, not 13 ms, and needs a second copy (+50 MB). Indenting in parts
+  needs the highlighter to take its text in parts.
 - [x] **Wrong grammars** (`64f5298`): `.s`/`.S` (was R), `.sass` (was Haml), `.fish` (was bash),
   `.h` (was Objective-C, now C++), `httpd.conf` (was nginx), `.ksh`, `.Containerfile`.
 - [ ] **Approximate grammars (later).** `.vb`, `.csh`, `.astro`, `.json5` and `haproxy.cfg` use a near

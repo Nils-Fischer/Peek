@@ -8,7 +8,9 @@ const token = peekScript?.dataset.token ?? "";
 if (peekScript?.hasAttribute("data-image-fallback")) {
   const placeholder = new URL("missing-image.svg", peekScript.src).href;
   document.addEventListener("error", ({ target: image }) => {
-    if (!(image instanceof HTMLImageElement) || image.src === placeholder) return;
+    // currentSrc: the candidate that failed may come from srcset, while
+    // src is already the placeholder.
+    if (!(image instanceof HTMLImageElement) || image.currentSrc === placeholder) return;
     image.removeAttribute("srcset");
     if (image.parentElement?.matches("picture")) {
       for (const source of image.parentElement.querySelectorAll(":scope > source")) {

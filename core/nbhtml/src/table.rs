@@ -6,6 +6,9 @@ use crate::escape_into;
 
 pub(crate) const INPUT_LIMIT: usize = 4 << 20;
 const ROW_LIMIT: usize = 2_000;
+/// Most cells in the table. WebKit needs a few KB per table cell, so a
+/// wide table stops after fewer rows.
+const CELL_LIMIT: usize = 20_000;
 const COLUMN_LIMIT: usize = 128;
 const FIELD_LIMIT: usize = 512;
 const PART_ROWS: usize = 64;
@@ -14,21 +17,26 @@ const PART_HTML: usize = 32 << 10;
 pub(crate) struct Stream {
     reader: Reader<Cursor<String>>,
     record: StringRecord,
-    stop: Option<u64>,
+    /// The file was cut at `INPUT_LIMIT`.
+    cut: bool,
     rows: usize,
+    cells: usize,
     omitted_rows: bool,
     cut_fields: bool,
 }
 
 impl Stream {
-    pub(crate) fn new(text: String, delimiter: u8, cut: bool) -> Self {
-        let stop = cut.then_some(text.len() as u64);
+    pub(crate) fn new(mut text: String, delimiter: u8, cut: bool) -> Self {
+        // The row at the cut is not complete: drop it.
+        if cut {
+            text.truncate(text.rfind('\n').map_or(0, |at| at + 1));
+        }
         let reader = ReaderBuilder::new()
             .delimiter(delimiter)
             .has_headers(false)
             .flexible(true)
             .from_reader(Cursor::new(text));
-        Self { reader, record: StringRecord::new(), stop, rows: 0, omitted_rows: false, cut_fields: false }
+        Self { reader, record: StringRecord::new(), cut, rows: 0, cells: 0, omitted_rows: false, cut_fields: false }
     }
 
     pub(crate) fn next(&mut self, out: &mut String) -> bool {
@@ -38,13 +46,13 @@ impl Stream {
             && out.len() - start_len < PART_HTML
             && self.reader.read_record(&mut self.record).unwrap_or(false)
         {
-            if self.rows == ROW_LIMIT
-                || self.stop.is_some_and(|stop| self.reader.position().byte() >= stop)
-            {
+            let cells = self.record.len().min(COLUMN_LIMIT);
+            if self.rows == ROW_LIMIT || (self.rows > 0 && self.cells + cells > CELL_LIMIT) {
                 self.omitted_rows = true;
                 break;
             }
             self.rows += 1;
+            self.cells += cells;
             out.push_str("<tr>");
             self.cut_fields |= self.record.len() > COLUMN_LIMIT;
             for field in self.record.iter().take(COLUMN_LIMIT) {
@@ -65,7 +73,7 @@ impl Stream {
 
     pub(crate) fn note(&self) -> Option<String> {
         let mut note = String::new();
-        if self.omitted_rows || self.stop.is_some() {
+        if self.omitted_rows || self.cut {
             note = format!("Showing the first {} rows.", self.rows);
         }
         if self.cut_fields {
