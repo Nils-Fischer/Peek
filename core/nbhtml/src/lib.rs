@@ -635,13 +635,23 @@ fn render_bundle(out: &mut String, found: &mut Found, ctx: &Ctx, data: &MimeBund
 fn render_image(out: &mut String, found: &mut Found, ctx: &Ctx, data: &MimeBundle, meta: &HashMap<String, Value>) -> bool {
     let Some((mime, src)) = image_data_uri(data) else { return false };
     let mut size = ipynb::image_size(meta, mime);
-    let linked = ctx.image_base.filter(|_| mime != "image/svg+xml").and_then(|base| {
-        let bytes = data_uri_bytes(&src)?;
-        if size == (None, None) {
-            size = png_size(&bytes).map_or((None, None), |(w, h)| (Some(w), Some(h)));
+    let base = ctx.image_base.filter(|_| mime != "image/svg+xml");
+    let bytes = if base.is_some() || (mime == "image/jpeg" && size == (None, None)) {
+        data_uri_bytes(&src)
+    } else {
+        None
+    };
+    if size == (None, None) && let Some(bytes) = &bytes {
+        let dimensions = match mime {
+            "image/png" => png_size(bytes),
+            "image/jpeg" => jpeg_size(bytes),
+            _ => None,
+        };
+        if let Some((width, height)) = dimensions {
+            size = (Some(width), Some(height));
         }
-        Some(format!("{base}{}", store_image(found, mime, bytes, "")))
-    });
+    }
+    let linked = base.zip(bytes).map(|(base, bytes)| format!("{base}{}", store_image(found, mime, bytes, "")));
     let mut size_attrs = String::new();
     if let Some(w) = size.0 {
         let _ = write!(size_attrs, r#" width="{w}""#);
@@ -673,6 +683,37 @@ fn png_size(png: &[u8]) -> Option<(u32, u32)> {
         (v >= 1).then(|| v.min(ipynb::MAX_SIDE as u32))
     };
     Some((side(16)?, side(20)?))
+}
+
+/// Pixel size from the baseline or progressive JPEG frame header.
+fn jpeg_size(jpeg: &[u8]) -> Option<(u32, u32)> {
+    let mut rest = jpeg.strip_prefix(b"\xff\xd8")?;
+    while let Some(markers) = rest.strip_prefix(b"\xff") {
+        let at = markers.iter().position(|&byte| byte != 0xff)?;
+        let (&marker, payload) = markers[at..].split_first()?;
+        match marker {
+            0xd9 | 0xda => return None,
+            0x01 | 0xd0..=0xd7 => {
+                rest = payload;
+                continue;
+            }
+            _ => {}
+        }
+        let length = u16::from_be_bytes(payload.get(..2)?.try_into().ok()?) as usize;
+        if length < 2 {
+            return None;
+        }
+        let segment = payload.get(..length)?;
+        if matches!(marker, 0xc0 | 0xc2) {
+            let side = |at| {
+                let value = u16::from_be_bytes(segment.get(at..at + 2)?.try_into().ok()?) as u32;
+                (value > 0).then(|| value.min(ipynb::MAX_SIDE as u32))
+            };
+            return Some((side(5)?, side(3)?));
+        }
+        rest = &payload[length..];
+    }
+    None
 }
 
 /// Keep `bytes` in `found.images`; returns its path under the image base.

@@ -203,6 +203,21 @@ fn image_sizes_attachments_and_odd_streams() {
     assert!(html.contains("odd stream"));
 }
 
+#[test]
+fn jpeg_frame_supplies_image_size() {
+    for marker in [0xc0, 0xc2] {
+        let mut jpeg = b"\xff\xd8\xff\xe0\x00\x04AB\xff".to_vec();
+        jpeg.extend([marker, 0, 11, 8, 0, 12, 0, 34, 1, 1, 0x11, 0]);
+        let notebook = serde_json::json!({
+            "cells": [{"cell_type": "code", "source": "", "outputs": [
+                {"output_type": "display_data", "data": {"image/jpeg": base64_encode(&jpeg)}}
+            ]}]
+        });
+        let output = render_notebook(&notebook.to_string(), &Options::default()).unwrap();
+        assert!(output.contains(r#"width="34" height="12">"#));
+    }
+}
+
 /// With an image base, output images come apart as bytes and the page links
 /// them lazily, with their size, instead of embedding base64.
 #[test]
