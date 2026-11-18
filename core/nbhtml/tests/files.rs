@@ -35,7 +35,20 @@ fn markdown_files_render_as_documents() {
     assert!(md.contains("katex.min.js"), "math loads KaTeX");
 
     let rmd = html("report.Rmd", b"```{r, echo=FALSE}\nx <- 1\n```\n");
-    assert!(rmd.contains(r#"<pre class="hl">"#) && rmd.contains("&lt;-"), "{rmd}");
+    assert!(rmd.contains(r#"class="cell code""#) && rmd.contains("&lt;-"), "{rmd}");
+
+    let myst = html("lesson.md", b"Intro.\n\n```{code-cell} ipython3\nprint(42)\n```\n");
+    assert!(myst.contains(r#"class="cell code""#));
+    assert!(myst.contains(r#"<span class="f">print</span>"#));
+}
+
+#[test]
+fn percent_script_renders_code_and_markdown_cells() {
+    let source = include_bytes!("samples/cells.py");
+    let page = html("cells.py", source);
+    assert!(page.contains("<h1>A percent script</h1>"));
+    assert!(page.contains(r#"class="cell code""#));
+    assert!(page.contains(r#"<span class="k">def</span>"#));
 }
 
 #[test]

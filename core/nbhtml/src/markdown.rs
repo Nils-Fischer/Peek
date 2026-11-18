@@ -9,6 +9,7 @@ use crate::{escape, highlight, may_have_tex};
 /// `attachment`: URL for the cell's pasted image `attachment:<name>`.
 pub fn to_html(
     src: &str, math: &mut bool, remote_images: bool, attachment: &mut dyn FnMut(&str) -> Option<String>,
+    chunks: bool,
 ) -> String {
     // `$…$` math is found below. Raw HTML and bare `\begin{align}` pass
     // through for peek.js, so check the source for its delimiters too.
@@ -69,7 +70,16 @@ pub fn to_html(
             }
             Event::End(TagEnd::CodeBlock) => {
                 if let Some((lang, text)) = code.take() {
-                    events.push(Event::Html(CowStr::from(highlight::code_block(&text, &lang))));
+                    let html = if lang.starts_with("{code-cell}") || (chunks && is_chunk(&lang)) {
+                        let height = text.lines().count() * 18 + 20;
+                        let mut cell = format!(r#"<div class="cell code" style="contain-intrinsic-size:auto {height}px">"#);
+                        crate::code_input(&mut cell, &text, &lang, None);
+                        cell.push_str("</div>\n");
+                        cell
+                    } else {
+                        highlight::code_block(&text, &lang)
+                    };
+                    events.push(Event::Html(CowStr::from(html)));
                 }
             }
             Event::InlineMath(m) => {
@@ -93,6 +103,11 @@ pub fn to_html(
     let mut out = String::with_capacity(src.len() * 2);
     html::push_html(&mut out, events.into_iter());
     out
+}
+
+fn is_chunk(info: &str) -> bool {
+    info.starts_with('{') && info.ends_with('}')
+        && info.as_bytes().get(1).is_some_and(u8::is_ascii_alphabetic)
 }
 
 /// Front matter at the start of a Markdown file (Jekyll, Quarto, R

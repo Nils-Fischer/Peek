@@ -157,9 +157,15 @@ pub fn render_stream(name: &str, bytes: &[u8], opts: &Options) -> Result<Stream,
             None => (String::new(), text.as_str()),
         };
         let mut math = false;
-        let html = markdown::to_html(rest, &mut math, opts.remote_images, &mut |_| None);
+        let chunks = matches!(ext.as_str(), "rmd" | "qmd");
+        let html = markdown::to_html(rest, &mut math, opts.remote_images, &mut |_| None, chunks);
         let body = Body::Whole(Some((format!(r#"<div class="md">{front}{html}</div>"#), math)));
         return Ok(Stream::new(body, "nb", title, opts));
+    }
+    if text.len() <= MARKDOWN_LIMIT
+        && let Some(nb) = ipynb::percent_script(&ext, &text)
+    {
+        return Ok(Stream::new(cells(nb, opts), "nb", title, opts));
     }
     let text = if matches!(ext.as_str(), "json" | "geojson" | "jsonc" | "json5")
         && text.split_inclusive('\n').any(|line| line.len() > highlight::LONG_LINE)
@@ -452,7 +458,7 @@ fn render_cell(out: &mut String, found: &mut Found, cell: &Cell, ctx: &Ctx) {
             out.push_str(r#"<div class="prompt"></div><div class="md">"#);
             let mut math = found.math;
             let mut attachment = |name: &str| attachment_url(found, ctx, attachments, name);
-            out.push_str(&markdown::to_html(source, &mut math, ctx.remote_images, &mut attachment));
+            out.push_str(&markdown::to_html(source, &mut math, ctx.remote_images, &mut attachment, false));
             found.math = math;
             out.push_str("</div></div>\n");
         }
@@ -462,13 +468,8 @@ fn render_cell(out: &mut String, found: &mut Found, cell: &Cell, ctx: &Ctx) {
             out.push('\n');
         }
         Cell::Code { source, outputs, execution_count } => {
-            let count = prompt_count(*execution_count);
             open(out, "code");
-            let _ = write!(
-                out,
-                r#"<div class="prompt in">[{count}]:</div><div class="input">{}</div>"#,
-                highlight::code_block(source, ctx.lang)
-            );
+            code_input(out, source, ctx.lang, *execution_count);
             // Like Jupyter, join consecutive chunks of the same stream, so
             // `\r` progress updates collapse to their final state.
             let mut i = 0;
@@ -497,6 +498,15 @@ fn render_cell(out: &mut String, found: &mut Found, cell: &Cell, ctx: &Ctx) {
 
 fn prompt_count(n: Option<u64>) -> String {
     n.map_or_else(|| "\u{a0}".to_string(), |n| n.to_string())
+}
+
+fn code_input(out: &mut String, source: &str, lang: &str, count: Option<u64>) {
+    let _ = write!(
+        out,
+        r#"<div class="prompt in">[{}]:</div><div class="input">{}</div>"#,
+        prompt_count(count),
+        highlight::code_block(source, lang)
+    );
 }
 
 fn render_output(out: &mut String, found: &mut Found, ctx: &Ctx, output: &Output) {
@@ -572,7 +582,7 @@ fn render_bundle(out: &mut String, found: &mut Found, ctx: &Ctx, data: &MimeBund
         };
         let _ = write!(out, r#"<div class="{class}">{html}</div>"#);
     } else if let Some(md) = data.text("text/markdown") {
-        let html = markdown::to_html(&md, &mut found.math, ctx.remote_images, &mut |_| None);
+        let html = markdown::to_html(&md, &mut found.math, ctx.remote_images, &mut |_| None, false);
         let _ = write!(out, r#"<div class="md">{html}</div>"#);
     } else if let Some(tex) = data.text("text/latex") {
         found.math = true;

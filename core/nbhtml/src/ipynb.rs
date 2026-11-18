@@ -46,6 +46,60 @@ impl Notebook {
     }
 }
 
+/// Read a script whose top-level comments mark cells.
+pub(crate) fn percent_script(ext: &str, text: &str) -> Option<Notebook> {
+    let lang = match ext {
+        "py" | "pyw" | "pyi" => "python",
+        "r" => "r",
+        "jl" => "julia",
+        "sh" | "bash" | "zsh" => "bash",
+        "rb" => "ruby",
+        "ps1" => "powershell",
+        _ => return None,
+    };
+    let marker = |line: &str| {
+        let tail = line.strip_prefix("# %%")?;
+        if !tail.is_empty() && !tail.starts_with(char::is_whitespace) {
+            return None;
+        }
+        Some(tail.split_whitespace().next() == Some("[markdown]"))
+    };
+    let mut offset = 0;
+    let mut start = 0;
+    let mut kind = None;
+    let mut cells = Vec::new();
+    for line in text.split_inclusive('\n') {
+        if let Some(markdown) = marker(line) {
+            let source = &text[start..offset];
+            if kind.is_some() || !source.trim().is_empty() {
+                cells.push(script_cell(source, kind.unwrap_or(false)));
+            }
+            start = offset + line.len();
+            kind = Some(markdown);
+        }
+        offset += line.len();
+    }
+    cells.push(script_cell(&text[start..], kind?));
+    let metadata = NotebookMetadata {
+        language_info: Some(LanguageInfo { name: lang.into() }),
+        ..NotebookMetadata::default()
+    };
+    Some(Notebook { cells, metadata })
+}
+
+fn script_cell(source: &str, markdown: bool) -> Cell {
+    if markdown {
+        let source = source.split_inclusive('\n').map(|line| {
+            line.strip_prefix("# ").unwrap_or_else(|| {
+                if line.trim_end_matches(['\r', '\n']) == "#" { &line[1..] } else { line }
+            })
+        }).collect();
+        Cell::Markdown { source, attachments: HashMap::new() }
+    } else {
+        Cell::Code { source: source.into(), outputs: Vec::new(), execution_count: None }
+    }
+}
+
 fn upgrade_cell(cell: &mut Value) {
     let Some(cell) = cell.as_object_mut() else { return };
     match cell.get("cell_type").and_then(Value::as_str) {
