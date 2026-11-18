@@ -8,11 +8,102 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug)]
 pub struct Notebook {
     pub cells: Vec<Cell>,
-    #[serde(default)]
     pub metadata: NotebookMetadata,
+}
+
+impl Notebook {
+    pub fn parse(json: &str) -> serde_json::Result<Self> {
+        #[derive(Deserialize)]
+        struct File {
+            #[serde(default)]
+            nbformat: Value,
+            cells: Option<Vec<Cell>>,
+            #[serde(default)]
+            worksheets: Value,
+            #[serde(default)]
+            metadata: NotebookMetadata,
+        }
+
+        let File { nbformat, cells, mut worksheets, metadata } = serde_json::from_str(json)?;
+        let cells = if nbformat.as_u64() == Some(3) {
+            let mut cells = worksheets.get_mut(0).map_or_else(
+                || Value::Array(Vec::new()),
+                |sheet| sheet.get_mut("cells").map_or(Value::Null, Value::take),
+            );
+            if let Some(cells) = cells.as_array_mut() {
+                for cell in cells {
+                    upgrade_cell(cell);
+                }
+            }
+            serde_json::from_value(cells)?
+        } else {
+            cells.ok_or_else(|| serde::de::Error::missing_field("cells"))?
+        };
+        Ok(Self { cells, metadata })
+    }
+}
+
+fn upgrade_cell(cell: &mut Value) {
+    let Some(cell) = cell.as_object_mut() else { return };
+    match cell.get("cell_type").and_then(Value::as_str) {
+        Some("code") => {
+            let input = cell.remove("input").unwrap_or_else(|| "".into());
+            cell.insert("source".into(), input);
+            rename(cell, "prompt_number", "execution_count");
+            if let Some(outputs) = cell.get_mut("outputs").and_then(Value::as_array_mut) {
+                for output in outputs.iter_mut().filter_map(Value::as_object_mut) {
+                    upgrade_output(output);
+                }
+            }
+        }
+        Some("heading") => {
+            let level = cell.get("level").and_then(Value::as_u64).unwrap_or(1).clamp(1, 6);
+            let source = cell.get("source").and_then(join).unwrap_or_default();
+            let heading = source.lines().collect::<Vec<_>>().join(" ");
+            cell.insert("cell_type".into(), "markdown".into());
+            cell.insert("source".into(), format!("{} {heading}", "#".repeat(level as usize)).into());
+        }
+        _ => {}
+    }
+}
+
+fn upgrade_output(output: &mut serde_json::Map<String, Value>) {
+    match output.get("output_type").and_then(Value::as_str) {
+        Some("pyout" | "display_data") => {
+            if output["output_type"] == "pyout" {
+                output.insert("output_type".into(), "execute_result".into());
+                rename(output, "prompt_number", "execution_count");
+            }
+            let mut data = serde_json::Map::new();
+            for (key, mime) in [
+                ("png", "image/png"), ("jpeg", "image/jpeg"), ("svg", "image/svg+xml"),
+                ("html", "text/html"), ("latex", "text/latex"), ("text", "text/plain"),
+                ("javascript", "application/javascript"), ("json", "application/json"),
+            ] {
+                if let Some(value) = output.remove(key) {
+                    data.insert(mime.into(), value);
+                }
+                if let Some(metadata) = output.get_mut("metadata").and_then(Value::as_object_mut) {
+                    rename(metadata, key, mime);
+                }
+            }
+            output.insert("data".into(), Value::Object(data));
+        }
+        Some("pyerr") => {
+            output.insert("output_type".into(), "error".into());
+        }
+        Some("stream") => rename(output, "stream", "name"),
+        _ => {}
+    }
+}
+
+fn rename(map: &mut serde_json::Map<String, Value>, from: &str, to: &str) {
+    if let Some(value) = map.remove(from) {
+        map.insert(to.into(), value);
+    }
 }
 
 #[derive(Debug, Default, Deserialize)]

@@ -116,7 +116,7 @@ pub fn render_notebook(json: &str, opts: &Options) -> Result<String, Error> {
 /// Like [`render_notebook`], but output images come apart in
 /// [`Rendered::images`] when `opts.image_base` is set.
 pub fn render(json: &str, opts: &Options) -> Result<Rendered, Error> {
-    let nb: Notebook = serde_json::from_str(json).map_err(Error::Parse)?;
+    let nb = Notebook::parse(json).map_err(Error::Parse)?;
     let title = opts.title.as_deref().unwrap_or("Notebook");
     Ok(Stream::new(cells(nb, opts), "nb", title, opts).into_rendered())
 }
@@ -144,7 +144,7 @@ pub fn render_stream(name: &str, bytes: &[u8], opts: &Options) -> Result<Stream,
     let title = opts.title.as_deref().unwrap_or(name);
     let ext = name.rsplit_once('.').map_or("", |(_, e)| e).to_ascii_lowercase();
     if ext == "ipynb" {
-        let nb: Notebook = serde_json::from_str(&String::from_utf8_lossy(bytes)).map_err(Error::Parse)?;
+        let nb = Notebook::parse(&String::from_utf8_lossy(bytes)).map_err(Error::Parse)?;
         return Ok(Stream::new(cells(nb, opts), "nb", title, opts));
     }
     let shown = &bytes[..bytes.len().min(TEXT_LIMIT)];
