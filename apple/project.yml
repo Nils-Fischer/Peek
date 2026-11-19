@@ -71,7 +71,6 @@ x-preview-extension: &previewExtension
         public.perl-script, public.ruby-script, public.php-script, public.make-source,
         public.assembly-source, com.sun.java-source, com.apple.rez-source, org.iso.sql,
         public.protobuf-source, public.css, public.data]
-      QLSupportsSearchableItems: false
 
 x-thumbnail-extension: &thumbnailExtension
   CFBundleDisplayName: Peek Thumbnail
@@ -101,7 +100,6 @@ targets:
       base:
         <<: *macSigning
         PRODUCT_BUNDLE_IDENTIFIER: app.peek.Peek
-        INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.developer-tools
     info:
       path: Support/Peek-macOS.plist
       properties:

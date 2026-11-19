@@ -1,5 +1,4 @@
 #pragma once
-#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -8,7 +7,7 @@ typedef struct {
     char *_Nonnull path;
     /// Static; not freed.
     const char *_Nonnull mime;
-    uint8_t *_Nullable data;
+    uint8_t *_Nonnull data;
     size_t len;
 } PeekImage;
 

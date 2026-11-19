@@ -2,15 +2,16 @@ use pulldown_cmark::{CodeBlockKind, CowStr, Event, Options, Parser, Tag, TagEnd,
 
 use crate::{escape, highlight, may_have_tex};
 
+pub(crate) fn is_markdown(ext: &str) -> bool {
+    matches!(ext, "md" | "markdown" | "mdown" | "mkd" | "mdx" | "rmd" | "qmd")
+}
+
 /// GitHub-flavoured markdown to HTML. Math becomes `\( \)` / `\[ \]` text
 /// for KaTeX; fenced code is highlighted. Raw HTML passes through (the CSP
 /// blocks scripts in it). Sets `math` when the result may hold TeX.
-/// Without `remote_images`, web images become their alt text.
+/// Web images become their alt text.
 /// `attachment`: URL for the cell's pasted image `attachment:<name>`.
-pub fn to_html(
-    src: &str, math: &mut bool, remote_images: bool, attachment: &mut dyn FnMut(&str) -> Option<String>,
-    chunks: bool,
-) -> String {
+pub fn to_html(src: &str, math: &mut bool, attachment: &mut dyn FnMut(&str) -> Option<String>, chunks: bool) -> String {
     // `$…$` math is found below. Raw HTML and bare `\begin{align}` pass
     // through for peek.js, so check the source for its delimiters too.
     *math |= may_have_tex(src);
@@ -35,7 +36,7 @@ pub fn to_html(
             Event::Html(html) | Event::InlineHtml(html) if html.contains(ATTACHMENT) => {
                 events.push(Event::Html(CowStr::from(link_attachments(&html, attachment))));
             }
-            Event::Start(Tag::Image { dest_url, .. }) if !remote_images && is_remote(&dest_url) => {
+            Event::Start(Tag::Image { dest_url, .. }) if is_remote(&dest_url) => {
                 blocked = Some((dest_url.to_string(), String::new()));
             }
             Event::Text(t) | Event::Code(t) if blocked.is_some() => {
@@ -70,31 +71,18 @@ pub fn to_html(
             }
             Event::End(TagEnd::CodeBlock) => {
                 if let Some((lang, text)) = code.take() {
-                    let html = if lang.starts_with("{code-cell}") || (chunks && is_chunk(&lang)) {
-                        let height = text.lines().count() * 18 + 20;
-                        let mut cell = format!(r#"<div class="cell code" style="contain-intrinsic-size:auto {height}px">"#);
-                        crate::code_input(&mut cell, &text, &lang, None);
-                        cell.push_str("</div>\n");
-                        cell
-                    } else {
-                        highlight::code_block(&text, &lang)
-                    };
-                    events.push(Event::Html(CowStr::from(html)));
+                    events.push(Event::Html(render_code_block(&lang, &text, chunks).into()));
                 }
             }
-            Event::InlineMath(m) => {
+            Event::InlineMath(ref tex) | Event::DisplayMath(ref tex) => {
                 *math = true;
-                events.push(Event::InlineHtml(CowStr::from(format!(
-                r#"<span class="math">\({}\)</span>"#,
-                escape(&m)
-            ))))
-            }
-            Event::DisplayMath(m) => {
-                *math = true;
-                events.push(Event::InlineHtml(CowStr::from(format!(
-                r#"<span class="math display">\[{}\]</span>"#,
-                escape(&m)
-            ))))
+                let (class, left, right) = if matches!(ev, Event::DisplayMath(_)) {
+                    ("math display", r"\[", r"\]")
+                } else {
+                    ("math", r"\(", r"\)")
+                };
+                let tex = escape(tex);
+                events.push(Event::InlineHtml(format!(r#"<span class="{class}">{left}{tex}{right}</span>"#).into()));
             }
             other => events.push(other),
         }
@@ -105,9 +93,20 @@ pub fn to_html(
     out
 }
 
+fn render_code_block(lang: &str, text: &str, chunks: bool) -> String {
+    if lang.starts_with("{code-cell}") || (chunks && is_chunk(lang)) {
+        let height = text.lines().count() * 18 + 20;
+        let mut cell = format!(r#"<div class="cell code" style="contain-intrinsic-size:auto {height}px">"#);
+        crate::code_input(&mut cell, text, lang, None);
+        cell.push_str("</div>\n");
+        cell
+    } else {
+        highlight::code_block(text, lang)
+    }
+}
+
 fn is_chunk(info: &str) -> bool {
-    info.starts_with('{') && info.ends_with('}')
-        && info.as_bytes().get(1).is_some_and(u8::is_ascii_alphabetic)
+    info.starts_with('{') && info.ends_with('}') && info.as_bytes().get(1).is_some_and(u8::is_ascii_alphabetic)
 }
 
 /// Front matter at the start of a Markdown file (Jekyll, Quarto, R
@@ -152,12 +151,11 @@ fn link_attachments(html: &str, attachment: &mut dyn FnMut(&str) -> Option<Strin
         let after = &rest[at + ATTACHMENT.len()..];
         let end = after.find(|c: char| matches!(c, '"' | '\'' | '>' | ')') || c.is_whitespace()).unwrap_or(after.len());
         let name = &after[..end];
-        match attachment(name) {
-            Some(url) => out.push_str(&escape(&url)),
-            None => {
-                out.push_str(ATTACHMENT);
-                out.push_str(name);
-            }
+        if let Some(url) = attachment(name) {
+            out.push_str(&escape(&url));
+        } else {
+            out.push_str(ATTACHMENT);
+            out.push_str(name);
         }
         rest = &after[end..];
     }

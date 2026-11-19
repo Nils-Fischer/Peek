@@ -31,7 +31,9 @@ pub(crate) fn indent(text: &str) -> Option<String> {
         let len = match &input[at..] {
             [quote @ (b'"' | b'\''), rest @ ..] => string_end(rest, *quote) + 1,
             [b'/', b'/', rest @ ..] => rest.iter().position(|b| matches!(b, b'\r' | b'\n')).unwrap_or(rest.len()) + 2,
-            [b'/', b'*', rest @ ..] => rest.windows(2).position(|bytes| bytes == b"*/").map_or(rest.len() + 2, |i| i + 4),
+            [b'/', b'*', rest @ ..] => {
+                rest.windows(2).position(|bytes| bytes == b"*/").map_or(rest.len() + 2, |i| i + 4)
+            }
             _ => 1,
         };
         if out.len() + len > limit {

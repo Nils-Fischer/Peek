@@ -45,34 +45,6 @@ pub unsafe extern "C" fn peek_thumbnail_json(bytes: *const u8, len: usize, name:
     outcome.ok().flatten().map_or(null_mut(), c_string)
 }
 
-/// # Safety
-/// As for [`peek_stream_new`]; the slice lives as long as `bytes`.
-unsafe fn args<'a>(
-    bytes: *const u8,
-    len: usize,
-    name: *const c_char,
-    asset_base: *const c_char,
-    image_base: *const c_char,
-) -> (String, &'a [u8], nbhtml::Options) {
-    let bytes = if bytes.is_null() {
-        &[][..]
-    } else {
-        // SAFETY: caller guarantees `len` readable bytes at `bytes`.
-        unsafe { std::slice::from_raw_parts(bytes, len) }
-    };
-    // SAFETY: caller guarantees null or valid C strings.
-    let name = unsafe { opt_string(name) }.unwrap_or_default();
-    let opts = nbhtml::Options {
-        // SAFETY: caller guarantees null or valid C strings.
-        asset_base: unsafe { opt_string(asset_base) },
-        image_base: unsafe { opt_string(image_base) },
-        title: None,
-        remote_images: false,
-        notify: None,
-    };
-    (name, bytes, opts)
-}
-
 fn result(html: String, images: Vec<nbhtml::Image>) -> PeekRenderResult {
     let images: Box<[PeekImage]> = images
         .into_iter()
@@ -123,10 +95,23 @@ pub unsafe extern "C" fn peek_stream_new(
     token: *const c_char,
 ) -> PeekStreamStart {
     let outcome = catch_unwind(AssertUnwindSafe(|| {
-        // SAFETY: the caller's guarantees.
-        let (name, bytes, opts) = unsafe { args(bytes, len, name, asset_base, image_base) };
-        // SAFETY: caller guarantees null or a valid C string.
-        let opts = nbhtml::Options { notify: Some(unsafe { opt_string(token) }.unwrap_or_default()), ..opts };
+        let bytes = if bytes.is_null() {
+            &[]
+        } else {
+            // SAFETY: the caller guarantees `len` readable bytes.
+            unsafe { std::slice::from_raw_parts(bytes, len) }
+        };
+        // SAFETY: the caller guarantees null or valid C strings.
+        let (name, opts) = unsafe {
+            (
+                opt_string(name).unwrap_or_default(),
+                nbhtml::Options {
+                    asset_base: opt_string(asset_base),
+                    image_base: opt_string(image_base),
+                    notify: Some(opt_string(token).unwrap_or_default()),
+                },
+            )
+        };
         nbhtml::render_stream(&name, bytes, &opts).map_err(|e| e.to_string())
     }));
     match outcome {
@@ -188,7 +173,7 @@ pub unsafe extern "C" fn peek_free_result(result: PeekRenderResult) {
         free_string(result.error);
         if !result.images.is_null() {
             let images = Box::from_raw(std::ptr::slice_from_raw_parts_mut(result.images, result.image_count));
-            for image in images.iter() {
+            for image in &*images {
                 free_string(image.path);
                 drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(image.data, image.len)));
             }

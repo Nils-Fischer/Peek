@@ -4,7 +4,7 @@ use serde::de::{Deserializer, IgnoredAny, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
 
 use crate::ipynb::{NotebookMetadata, Sheet, first_sheet};
-use crate::{BASE_CSS, decode, highlight, is_mpeg_ts, metadata_language};
+use crate::{BASE_CSS, decode, highlight, is_mpeg_ts, markdown, metadata_language};
 
 const LINES: usize = 40;
 const TEXT_LIMIT: usize = 128 << 10;
@@ -53,9 +53,8 @@ impl Palette {
             let value = css.split_once(&format!("--{name}:"))?.1.trim_start().strip_prefix('#')?;
             u32::from_str_radix(value.get(..6)?, 16).ok()
         };
-        let classes = "csnkftvghid".chars().map(|class| {
-            Some((class, colour(&format!("hl-{class}"))?))
-        }).collect::<Option<_>>()?;
+        let classes =
+            "csnkftvghid".chars().map(|class| Some((class, colour(&format!("hl-{class}"))?))).collect::<Option<_>>()?;
         Some(Self { background: colour("bg")?, foreground: colour("fg")?, classes })
     }
 }
@@ -93,7 +92,9 @@ impl<'de> Deserialize<'de> for SourceCells {
                 let mut cells = Vec::new();
                 while cells.len() < THUMB_CELLS {
                     match seq.next_element::<SourceCell>()? {
-                        Some(cell) if !(cell.source.trim().is_empty() && cell.input.trim().is_empty()) => cells.push(cell),
+                        Some(cell) if !(cell.source.trim().is_empty() && cell.input.trim().is_empty()) => {
+                            cells.push(cell);
+                        }
                         Some(_) => {}
                         None => return Ok(SourceCells(cells)),
                     }
@@ -164,6 +165,7 @@ fn source_text<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
 }
 
 /// Return up to 40 source lines with highlight classes and preview colours.
+#[must_use]
 pub fn thumbnail_json(name: &str, bytes: &[u8]) -> Option<String> {
     let ext = name.rsplit_once('.').map_or("", |(_, ext)| ext).to_ascii_lowercase();
     let lines = if ext == "ipynb" {
@@ -202,7 +204,7 @@ pub fn thumbnail_json(name: &str, bytes: &[u8]) -> Option<String> {
             return None;
         }
         let source = decode(&bytes[..bytes.len().min(TEXT_LIMIT)])?;
-        if matches!(ext.as_str(), "md" | "markdown" | "mdown" | "mkd" | "mdx" | "rmd" | "qmd") {
+        if markdown::is_markdown(&ext) {
             highlight::thumbnail_cell(&source, "markdown", LINES)
         } else {
             highlight::thumbnail_file(&source, name, LINES)

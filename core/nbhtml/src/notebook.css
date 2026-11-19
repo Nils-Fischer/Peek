@@ -1,6 +1,6 @@
 :root {
   --bg: #ffffff; --fg: #1f2328; --muted: #6e7781; --border: #d0d7de;
-  --code-bg: #f6f8fa; --stderr-bg: #fff1f0; --error-bg: #fff1f0;
+  --code-bg: #f6f8fa; --stderr-bg: #fff1f0;
   --link: #0969da; --prompt-in: #3b5bdb; --prompt-out: #c2255c;
   --a0:#24292f; --a1:#cf222e; --a2:#116329; --a3:#9a6700; --a4:#0550ae; --a5:#8250df; --a6:#1b7c83; --a7:#6e7781;
   --a8:#57606a; --a9:#a40e26; --a10:#1a7f37; --a11:#7d4e00; --a12:#0969da; --a13:#a475f9; --a14:#3192aa; --a15:#8c959f;
@@ -10,7 +10,7 @@
 @media (prefers-color-scheme: dark) {
   :root {
     --bg: #1e1e1e; --fg: #e6edf3; --muted: #8b949e; --border: #30363d;
-    --code-bg: #2b303b; --stderr-bg: #3a1f22; --error-bg: #3a1f22;
+    --code-bg: #2b303b; --stderr-bg: #3a1f22;
     --link: #4493f8; --prompt-in: #7c9cff; --prompt-out: #f783ac;
     --a0:#484f58; --a1:#ff7b72; --a2:#3fb950; --a3:#d29922; --a4:#58a6ff; --a5:#bc8cff; --a6:#39c5cf; --a7:#b1bac4;
     --a8:#6e7681; --a9:#ffa198; --a10:#56d364; --a11:#e3b341; --a12:#79c0ff; --a13:#d2a8ff; --a14:#56d4dd; --a15:#ffffff;

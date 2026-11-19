@@ -67,7 +67,7 @@ func measure(_ url: URL, window: NSWindow, options: Options, last: Bool) async t
         let deep = try await web.webView.takeSnapshot(configuration: config)
         try save(deep, to: dir.appendingPathComponent("\(stem)-deep.png"))
     }
-    run.webMB = footprint(of: web.webView, lifetimeMax: false)
+    run.webMB = footprint(of: web.webView)
     run.selfMB = footprint(pid: getpid(), lifetimeMax: true)
     window.contentView = nil
     return run
@@ -76,9 +76,9 @@ func measure(_ url: URL, window: NSWindow, options: Options, last: Bool) async t
 /// Physical footprint in MB. The WebContent pid is private API; this is a
 /// development tool only.
 @MainActor
-func footprint(of webView: WKWebView, lifetimeMax: Bool) -> Double {
+func footprint(of webView: WKWebView) -> Double {
     guard let pid = webView.value(forKey: "_webProcessIdentifier") as? Int32 else { return .nan }
-    return footprint(pid: pid, lifetimeMax: lifetimeMax)
+    return footprint(pid: pid, lifetimeMax: false)
 }
 
 func footprint(pid: Int32, lifetimeMax: Bool) -> Double {

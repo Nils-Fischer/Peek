@@ -58,16 +58,13 @@ const RULES: &[(&str, &str)] = &[
     ("invalid", ""),
 ];
 
-static SCOPES: LazyLock<Vec<(Scope, &str)>> = LazyLock::new(|| {
-    RULES.iter().map(|&(s, class)| (Scope::new(s).expect("valid scope"), class)).collect()
-});
+static SCOPES: LazyLock<Vec<(Scope, &str)>> =
+    LazyLock::new(|| RULES.iter().map(|&(s, class)| (Scope::new(s).expect("valid scope"), class)).collect());
 
 fn class_of(stack: &ScopeStack) -> &'static str {
     for scope in stack.as_slice().iter().rev() {
-        let best = SCOPES
-            .iter()
-            .filter(|(prefix, _)| prefix.is_prefix_of(*scope))
-            .max_by_key(|(prefix, _)| prefix.len());
+        let best =
+            SCOPES.iter().filter(|(prefix, _)| prefix.is_prefix_of(*scope)).max_by_key(|(prefix, _)| prefix.len());
         if let Some(&(_, class)) = best {
             return class;
         }
@@ -138,6 +135,7 @@ pub(crate) fn file_stream(text: String, name: &str) -> Stream {
 }
 
 fn file_grammar(code: &str, name: &str) -> Option<Grammar> {
+    type Find<'a> = &'a dyn Fn(&'static SyntaxSet) -> Option<&'static SyntaxReference>;
     let ext = name.rsplit_once('.').map_or(name, |(_, e)| e).to_ascii_lowercase();
     // Extensions without a grammar of their own: the closest one.
     let ext = match ext.as_str() {
@@ -166,7 +164,6 @@ fn file_grammar(code: &str, name: &str) -> Option<Grammar> {
         end -= 1;
     }
     let first = &first[..end];
-    type Find<'a> = &'a dyn Fn(&'static SyntaxSet) -> Option<&'static SyntaxReference>;
     let in_sets = |find: Find| {
         [&*SYNTAXES, &*EXTRA].into_iter().find_map(|ss| find(ss).map(|syntax| Grammar { syntax, ss, ipython: false }))
     };
@@ -178,7 +175,8 @@ fn file_grammar(code: &str, name: &str) -> Option<Grammar> {
 }
 
 fn by_token(token: &str) -> Option<Grammar> {
-    let pick = |ss: &'static SyntaxSet| ss.find_syntax_by_token(token).map(|syntax| Grammar { syntax, ss, ipython: false });
+    let pick =
+        |ss: &'static SyntaxSet| ss.find_syntax_by_token(token).map(|syntax| Grammar { syntax, ss, ipython: false });
     pick(&SYNTAXES).or_else(|| pick(&EXTRA))
 }
 
@@ -194,34 +192,37 @@ fn thumbnail_lines(text: &str, grammar: Option<Grammar>, count: usize) -> Vec<Ve
     use crate::thumbnail::Run;
 
     let mut state = grammar.map(|g| State::new(g.syntax));
-    text.split_inclusive('\n').take(count).map(|line| {
-        let source = line.trim_end_matches(['\r', '\n']);
-        let source = &source[..source.floor_char_boundary(512)];
-        let Some((state, grammar)) = state.as_mut().zip(grammar) else {
-            return vec![Run::new(source, "")];
-        };
-        if line.len() > LONG_LINE {
-            let _ = state.skip("\n", grammar.ss);
-            return vec![Run::new(source, "")];
-        }
-        let Ok(ops) = state.parse.parse_line(line, grammar.ss) else {
-            return vec![Run::new(source, "")];
-        };
-        let mut runs = Vec::new();
-        let mut pos = 0;
-        for (end, op) in ops {
-            let end = end.min(source.len());
-            if end > pos {
-                Run::append(&mut runs, &source[pos..end], class_of(&state.stack));
-                pos = end;
-            }
-            if state.stack.apply(&op).is_err() {
+    text.split_inclusive('\n')
+        .take(count)
+        .map(|line| {
+            let source = line.trim_end_matches(['\r', '\n']);
+            let source = &source[..source.floor_char_boundary(512)];
+            let Some((state, grammar)) = state.as_mut().zip(grammar) else {
+                return vec![Run::new(source, "")];
+            };
+            if line.len() > LONG_LINE {
+                let _ = state.skip("\n", grammar.ss);
                 return vec![Run::new(source, "")];
             }
-        }
-        Run::append(&mut runs, &source[pos..], class_of(&state.stack));
-        runs
-    }).collect()
+            let Ok(ops) = state.parse.parse_line(line, grammar.ss) else {
+                return vec![Run::new(source, "")];
+            };
+            let mut runs = Vec::new();
+            let mut pos = 0;
+            for (end, op) in ops {
+                let end = end.min(source.len());
+                if end > pos {
+                    Run::append(&mut runs, &source[pos..end], class_of(&state.stack));
+                    pos = end;
+                }
+                if state.stack.apply(&op).is_err() {
+                    return vec![Run::new(source, "")];
+                }
+            }
+            Run::append(&mut runs, &source[pos..], class_of(&state.stack));
+            runs
+        })
+        .collect()
 }
 
 /// Grammar names for files that the extension search gets wrong. For an
@@ -440,7 +441,18 @@ struct Mark {
 impl Engine {
     fn new(grammar: Option<Grammar>, first: usize, chunk: usize, colours: usize) -> Engine {
         let state = grammar.map(|g| State::new(g.syntax));
-        Engine { grammar, ansi: None, pos: 0, state, first, chunk, colours, long: None, unparsed: None, done: VecDeque::new() }
+        Engine {
+            grammar,
+            ansi: None,
+            pos: 0,
+            state,
+            first,
+            chunk,
+            colours,
+            long: None,
+            unparsed: None,
+            done: VecDeque::new(),
+        }
     }
 
     fn plain(&mut self, text: &str, start: usize) -> String {
@@ -469,13 +481,15 @@ impl Engine {
         if self.long.is_none() && self.grammar.is_some() && self.pos >= self.colours {
             (self.grammar, self.state) = (None, None);
             let mb = self.colours >> 20;
-            let html = format!("Colours end here, after {mb} MB: more would take too much memory. The rest is plain text.");
+            let html =
+                format!("Colours end here, after {mb} MB: more would take too much memory. The rest is plain text.");
             self.done.push_back(Block { html, rows: 2, lines: 0, kind: Kind::Note });
         }
         if self.long.is_some() || line_at(text, self.pos).len() > LONG_LINE {
             return self.long_line(text);
         }
-        let (size, count) = if self.pos == 0 { (self.first, 1) } else { (self.chunk, WAVE * rayon::current_num_threads()) };
+        let (size, count) =
+            if self.pos == 0 { (self.first, 1) } else { (self.chunk, WAVE * rayon::current_num_threads()) };
         let mut ranges = Vec::with_capacity(count);
         let mut at = self.pos;
         // Colours stop at the end of the line that `colours` falls in.
@@ -490,15 +504,12 @@ impl Engine {
             (Some(g), Some(state)) => wave(text, &ranges, g, state),
             _ => None,
         };
-        let htmls = match highlighted {
-            Some((htmls, state)) => {
-                self.state = Some(state);
-                htmls
-            }
-            None => {
-                self.grammar = None;
-                ranges.iter().map(|r| self.plain(&text[r.clone()], r.start)).collect()
-            }
+        let htmls = if let Some((htmls, state)) = highlighted {
+            self.state = Some(state);
+            htmls
+        } else {
+            self.grammar = None;
+            ranges.iter().map(|r| self.plain(&text[r.clone()], r.start)).collect()
         };
         for (html, r) in htmls.into_iter().zip(&ranges) {
             let lines = rows(&text[r.clone()]);
@@ -626,7 +637,11 @@ fn fix(code: &str, state: &mut State, spec: Spec, g: Grammar, continued: bool) -
 /// IPython (`g.ipython`): `%magic` and `!shell` lines count only at top
 /// level, so a `%` inside a multi-line string stays part of the string.
 fn run(
-    out: &mut String, code: &str, state: &mut State, g: Grammar, mut continued: bool,
+    out: &mut String,
+    code: &str,
+    state: &mut State,
+    g: Grammar,
+    mut continued: bool,
     mut mark: impl FnMut(usize, &State) -> bool,
 ) -> Option<()> {
     let mut spans = Spans { out, open: "" };
@@ -639,16 +654,16 @@ fn run(
             }
         }
         // After a `\` line continuation, a leading `%` is the modulo operator.
-        let continues = line.trim_end().ends_with('\\');
+        let ends_with_backslash = line.trim_end().ends_with('\\');
         if g.ipython && !continued && state.stack.len() <= 1 && magic_line(&mut spans, line, g.ss) {
-            continued = continues;
+            continued = ends_with_backslash;
             // The Python parser sees an empty line instead, so its state
             // stays right for the lines after.
             state.skip("\n", g.ss)?;
             class = class_of(&state.stack);
             continue;
         }
-        continued = continues;
+        continued = ends_with_backslash;
         let mut pos = 0;
         for (at, op) in state.parse.parse_line(line, g.ss).ok()? {
             if at > pos {
@@ -745,14 +760,16 @@ fn looks_top(line: &str) -> bool {
 /// Writes an IPython line magic (`%matplotlib inline`, `x = %timeit f()`) or
 /// shell line (`!pip install x`, `files = !ls`), or a help line.
 fn magic_line(spans: &mut Spans, line: &str, ss: &'static SyntaxSet) -> bool {
-    let Some((indent, target, command)) = magic_parts(line) else { return false };
+    let Some((indent, target, command)) = magic_parts(line) else {
+        return false;
+    };
     spans.push(indent, "");
     spans.push(target, "");
     let one_line = |code: &str, token: &str| {
         let syntax = ss.find_syntax_by_token(token)?;
         let mut html = String::new();
         let g = Grammar { syntax, ss, ipython: false };
-        run(&mut html, code, &mut State::new(syntax), g, false, |_, _| true).map(|_| html)
+        run(&mut html, code, &mut State::new(syntax), g, false, |_, _| true).map(|()| html)
     };
     if let Some((subject, sigil, tail)) = help_suffix(command) {
         match one_line(subject, "python") {
@@ -799,8 +816,7 @@ fn magic_parts(line: &str) -> Option<(&str, &str, &str)> {
         }
         _ => ("", body),
     };
-    (command.starts_with(['!', '%', '?']) || help_suffix(command).is_some())
-        .then_some((indent, target, command))
+    (command.starts_with(['!', '%', '?']) || help_suffix(command).is_some()).then_some((indent, target, command))
 }
 
 /// An object name followed by `?` or `??` and optional white space.
@@ -810,8 +826,7 @@ fn help_suffix(command: &str) -> Option<(&str, &str, &str)> {
     let subject = subject.strip_suffix('?').unwrap_or(subject);
     let name = subject.split('.').all(|part| {
         let mut chars = part.chars();
-        chars.next().is_some_and(|c| c == '_' || c.is_alphabetic())
-            && chars.all(|c| c == '_' || c.is_alphanumeric())
+        chars.next().is_some_and(|c| c == '_' || c.is_alphabetic()) && chars.all(|c| c == '_' || c.is_alphanumeric())
     });
     name.then_some((subject, &trimmed[subject.len()..], &command[trimmed.len()..]))
 }
@@ -901,7 +916,11 @@ mod tests {
     #[test]
     fn blocks_have_the_colours_of_one_serial_pass() {
         let cpp = sample("test.cpp");
-        let dense: String = cpp.lines().filter(|l| !l.trim().is_empty()).map(|l| format!("{l}\n")).collect();
+        let mut dense = String::new();
+        for line in cpp.lines().filter(|line| !line.trim().is_empty()) {
+            dense.push_str(line);
+            dense.push('\n');
+        }
         let scss = sample("example.scss");
         let py = sample("battest.py");
         let cases = [

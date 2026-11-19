@@ -31,13 +31,19 @@ impl Stream {
     pub(crate) fn new(text: String, delimiter: u8, cut: bool) -> Self {
         // The row at the cut is not complete, unless the cut falls just
         // after a line end. The reader finds rows (quoted line ends, CR).
-        let partial_end = cut.then(|| text.len() as u64).filter(|_| !text.ends_with(['\n', '\r']));
-        let reader = ReaderBuilder::new()
-            .delimiter(delimiter)
-            .has_headers(false)
-            .flexible(true)
-            .from_reader(Cursor::new(text));
-        Self { reader, record: StringRecord::new(), cut, partial_end, rows: 0, cells: 0, omitted_rows: false, cut_fields: false }
+        let partial_end = cut.then_some(text.len() as u64).filter(|_| !text.ends_with(['\n', '\r']));
+        let reader =
+            ReaderBuilder::new().delimiter(delimiter).has_headers(false).flexible(true).from_reader(Cursor::new(text));
+        Self {
+            reader,
+            record: StringRecord::new(),
+            cut,
+            partial_end,
+            rows: 0,
+            cells: 0,
+            omitted_rows: false,
+            cut_fields: false,
+        }
     }
 
     pub(crate) fn next(&mut self, out: &mut String) -> bool {

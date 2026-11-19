@@ -5,7 +5,8 @@
 // token, from this script's tag, names the document.
 const peekScript = document.currentScript;
 const token = peekScript?.dataset.token ?? "";
-if (peekScript?.hasAttribute("data-image-fallback")) {
+// The standalone HTML uses the browser's default for missing local images.
+if (location.protocol === "peek:") {
   const placeholder = new URL("missing-image.svg", peekScript.src).href;
   document.addEventListener("error", ({ target: image }) => {
     // currentSrc: the candidate that failed may come from srcset, while

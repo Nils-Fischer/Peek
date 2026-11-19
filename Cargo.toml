@@ -1,3 +1,11 @@
 [workspace]
 members = ["core/nbhtml", "core/peekffi"]
 resolver = "3"
+
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+cast_possible_truncation = "allow" # ANSI takes the low byte and image metadata drops fractions.
+cast_precision_loss = "allow" # Heights, sizes, and benchmark rates are display estimates.
+cast_sign_loss = "allow" # Image dimensions are checked before conversion to unsigned integers.
+doc_markdown = "allow" # Product and format names such as WebKit and KaTeX are ordinary prose.
+struct_excessive_bools = "allow" # ANSI text styles are independent switches.

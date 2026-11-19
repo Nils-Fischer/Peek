@@ -1,8 +1,13 @@
-//! Render the executed sample notebook (scripts/make_sample.py) end to end.
+//! Render the executed sample notebook (`scripts/make_sample.py`) end to end.
 
-use nbhtml::{Options, render_notebook};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use nbhtml::{Error, Options, render_file};
 
 const SAMPLE: &str = include_str!("fixtures/sample.ipynb");
+
+fn render_notebook(json: &str, opts: &Options) -> Result<String, Error> {
+    render_file("notebook.ipynb", json.as_bytes(), opts).map(|rendered| rendered.html)
+}
 
 fn render() -> String {
     let opts = Options { asset_base: Some("file:///assets/".into()), ..Default::default() };
@@ -51,11 +56,7 @@ fn ansi_tracebacks_become_styled_spans() {
 #[test]
 fn only_our_scripts_may_run() {
     let html = render();
-    let nonce = html
-        .split("'nonce-")
-        .nth(1)
-        .and_then(|s| s.split('\'').next())
-        .expect("CSP with nonce");
+    let nonce = html.split("'nonce-").nth(1).and_then(|s| s.split('\'').next()).expect("CSP with nonce");
     let ours = format!(r#"nonce="{nonce}""#);
     assert_eq!(html.matches(&ours).count(), 3, "katex, auto-render, peek.js");
     // The notebook's own <script> is present but carries no nonce.
@@ -108,9 +109,8 @@ fn big_cells_highlight_like_one_pass() {
     assert!(html.contains(r#"<span class="n">2</span>"#), "code after the string is code again");
 }
 
-/// Quick Look makes no network requests; the app may load web images.
 #[test]
-fn web_images_load_only_when_allowed() {
+fn web_images_show_alt_text() {
     let nb = serde_json::json!({
         "cells": [{"cell_type": "markdown", "metadata": {}, "source": "![a plot](https://example.com/p.png)"}],
         "metadata": {}, "nbformat": 4, "nbformat_minor": 5,
@@ -119,11 +119,6 @@ fn web_images_load_only_when_allowed() {
     let preview = render_notebook(&nb, &Options::default()).unwrap();
     assert!(!preview.contains("<img"));
     assert!(preview.contains(r#"<span class="img-blocked" title="https://example.com/p.png">a plot</span>"#));
-
-    let app = render_notebook(&nb, &Options { remote_images: true, ..Default::default() }).unwrap();
-    assert!(app.contains(r#"<img src="https://example.com/p.png" alt="a plot""#));
-    let img_src = app.split("img-src").nth(1).and_then(|s| s.split('"').next()).unwrap();
-    assert!(img_src.contains("https:"));
 }
 
 /// Jupyter's Python cells are IPython: magics and shell lines are not Python.
@@ -160,8 +155,10 @@ fn ipython_magics_are_highlighted() {
 /// stand-in instead of an empty box.
 #[test]
 fn outputs_that_need_javascript_fall_back() {
-    let output = |data: serde_json::Value| serde_json::json!(
-        {"output_type": "display_data", "metadata": {}, "data": data});
+    let output = |data: serde_json::Value| {
+        serde_json::json!(
+        {"output_type": "display_data", "metadata": {}, "data": data})
+    };
     let nb = serde_json::json!({
         "cells": [{"cell_type": "code", "metadata": {}, "execution_count": 1, "source": "", "outputs": [
             output(serde_json::json!({"application/vnd.plotly.v1+json": {}, "text/html": "<div id=p></div><script>Plotly.newPlot()</script>", "image/png": "iVBORw0KGgo="})),
@@ -210,7 +207,7 @@ fn jpeg_frame_supplies_image_size() {
         jpeg.extend([marker, 0, 11, 8, 0, 12, 0, 34, 1, 1, 0x11, 0]);
         let notebook = serde_json::json!({
             "cells": [{"cell_type": "code", "source": "", "outputs": [
-                {"output_type": "display_data", "data": {"image/jpeg": base64_encode(&jpeg)}}
+                {"output_type": "display_data", "data": {"image/jpeg": STANDARD.encode(&jpeg)}}
             ]}]
         });
         let output = render_notebook(&notebook.to_string(), &Options::default()).unwrap();
@@ -267,14 +264,14 @@ fn ipython_help_lines_keep_their_question_marks() {
 fn output_images_can_be_served_apart() {
     // A 3×2 PNG header is enough for the size.
     let png = [&b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR"[..], &3u32.to_be_bytes(), &2u32.to_be_bytes()].concat();
-    let b64 = base64_encode(&png);
+    let b64 = STANDARD.encode(&png);
     let nb = serde_json::json!({
         "cells": [{"cell_type": "code", "metadata": {}, "execution_count": 1, "source": "", "outputs": [
             {"output_type": "display_data", "metadata": {}, "data": {"image/png": b64}}]}],
         "metadata": {}, "nbformat": 4, "nbformat_minor": 5,
     });
     let opts = Options { image_base: Some("peek://local/_img/".into()), ..Default::default() };
-    let rendered = nbhtml::render(&nb.to_string(), &opts).unwrap();
+    let rendered = render_file("notebook.ipynb", nb.to_string().as_bytes(), &opts).unwrap();
     assert_eq!(rendered.images.len(), 1);
     assert_eq!(rendered.images[0].data, png);
     assert!(rendered.html.contains(&format!(
@@ -283,15 +280,7 @@ fn output_images_can_be_served_apart() {
     )));
     assert!(!rendered.html.contains("base64"));
     // The plain call still embeds.
-    assert!(render_notebook(&nb.to_string(), &opts).unwrap().contains("data:image/png;base64,"));
-}
-
-fn base64_encode(bytes: &[u8]) -> String {
-    const A: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    bytes.chunks(3).map(|c| {
-        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
-        (0..4).map(|i| if i <= c.len() { A[(n >> (18 - 6 * i) & 63) as usize] as char } else { '=' }).collect::<String>()
-    }).collect()
+    assert!(render_notebook(&nb.to_string(), &Options::default()).unwrap().contains("data:image/png;base64,"));
 }
 
 /// Sizes, attachments and fields come from an untrusted file.
@@ -299,8 +288,10 @@ fn base64_encode(bytes: &[u8]) -> String {
 fn untrusted_fields_are_bounded() {
     let png = "iVBORw0KGgo=";
     let big = "A".repeat(100_000);
-    let markdown = |source: String, attachments: serde_json::Value| serde_json::json!(
-        {"cell_type": "markdown", "metadata": {}, "source": source, "attachments": attachments});
+    let markdown = |source: String, attachments: serde_json::Value| {
+        serde_json::json!(
+        {"cell_type": "markdown", "metadata": {}, "source": source, "attachments": attachments})
+    };
     let nb = serde_json::json!({
         "cells": [
             // Many references to one attachment.
@@ -312,7 +303,7 @@ fn untrusted_fields_are_bounded() {
             markdown("null attachments".into(), serde_json::Value::Null),
             {"cell_type": "code", "metadata": {}, "execution_count": 1, "source": "", "outputs": [
                 {"output_type": "display_data", "data": {"image/png": png},
-                 "metadata": {"image/png": {"width": 1e30, "height": 18446744073709551615u64}}},
+                 "metadata": {"image/png": {"width": 1e30, "height": u64::MAX}}},
                 {"output_type": "display_data", "data": {"text/plain": "null metadata"}, "metadata": null},
             ]},
         ],
@@ -328,7 +319,7 @@ fn untrusted_fields_are_bounded() {
     assert!(html.contains(r#"width="16384" height="16384""#), "sizes clamped");
 
     let opts = Options { image_base: Some("peek://local/_img/".into()), ..Default::default() };
-    let rendered = nbhtml::render(&nb, &opts).unwrap();
+    let rendered = render_file("notebook.ipynb", nb.as_bytes(), &opts).unwrap();
     let big_bytes = 75_000; // 100 000 base64 characters
     assert_eq!(rendered.images.iter().filter(|i| i.data.len() == big_bytes).count(), 1, "stored once");
 }

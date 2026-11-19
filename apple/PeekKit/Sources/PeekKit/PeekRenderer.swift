@@ -25,13 +25,17 @@ public final class RenderedDocument: @unchecked Sendable {
     }
 
     fileprivate init(stream: OpaquePointer, token: String) throws {
+        do {
+            guard let first = try Self.next(stream) else {
+                throw PeekRenderer.Failure(message: "The renderer returned no output.")
+            }
+            self.first = first
+        } catch {
+            peek_stream_free(stream)
+            throw error
+        }
         self.stream = stream
         self.token = token
-        guard let first = try Self.next(stream) else {
-            peek_stream_free(stream)
-            throw PeekRenderer.Failure(message: "The renderer returned no output.")
-        }
-        self.first = first
     }
 
     deinit { peek_stream_free(stream) }
@@ -57,7 +61,7 @@ private func images(_ result: PeekRenderResult) -> [String: RenderedDocument.Ima
     var images: [String: RenderedDocument.Image] = [:]
     if let list = result.images {
         for image in UnsafeBufferPointer(start: list, count: result.image_count) {
-            let bytes = image.data.map { Data(bytes: $0, count: image.len) } ?? Data()
+            let bytes = Data(bytes: image.data, count: image.len)
             images[String(cString: image.path)] = .init(mime: String(cString: image.mime), data: bytes)
         }
     }
@@ -65,9 +69,9 @@ private func images(_ result: PeekRenderResult) -> [String: RenderedDocument.Ima
 }
 
 public enum PeekRenderer {
-    public struct Failure: LocalizedError, Sendable {
-        public let message: String
-        public var errorDescription: String? { message }
+    fileprivate struct Failure: LocalizedError, Sendable {
+        let message: String
+        var errorDescription: String? { message }
     }
 
     /// File contents → document for `PeekWebController`, with its first part
@@ -76,7 +80,7 @@ public enum PeekRenderer {
     /// apart as bytes: WebKit loads them about twice as fast as base64 in
     /// the HTML. Web images show their alt text. Thread-safe and CPU-bound:
     /// call it off the main actor.
-    public static func render(_ data: Data, name: String?) throws -> RenderedDocument {
+    public static func render(_ data: Data, name: String) throws -> RenderedDocument {
         let token = UUID().uuidString
         let start = data.withUnsafeBytes { raw in
             peek_stream_new(

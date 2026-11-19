@@ -8,14 +8,14 @@ import AppKit
 
 enum PeekWeb {
     static let scheme = "peek"
-    /// Rendered documents link KaTeX and peek.js from here. Not `assets/`:
-    /// notebooks often link their own images from a folder of that name.
-    static let assetBase = "peek://local/_peek/"
+    private static let origin = "\(scheme)://local"
+    /// Bundled web assets have their own path, away from notebook images.
     static let assetPrefix = "/_peek/"
+    static let assetBase = origin + assetPrefix
     /// Output images, served from memory (`RenderedDocument.Part.images`).
-    static let imageBase = "peek://local/_img/"
     static let imagePrefix = "/_img/"
-    static let documentURL = URL(string: "peek://local/index.html")!
+    static let imageBase = origin + imagePrefix
+    static let documentURL = URL(string: origin + "/index.html")!
     /// Script message handler; the page posts "shown" once its first part is in.
     static let messageHandler = "peek"
 }
@@ -74,7 +74,6 @@ public final class PeekWebController: NSObject {
     /// Navigations this controller started and that the policy lets through.
     private var ownLoads = 0
 
-    @discardableResult
     private func loadDocument() -> WKNavigation? {
         ownLoads += 1
         return webView.load(URLRequest(url: PeekWeb.documentURL))

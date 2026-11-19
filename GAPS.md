@@ -218,7 +218,8 @@ pipeline, KaTeX, the web view). What is missing is a way in for each format.
 ## Rendering
 
 - [x] **Raw HTML web images in Quick Look** (`5fd4217`). If an image fails to load,
-  Peek shows the missing-image placeholder. The page still blocks web image requests.
+  Peek shows the missing-image placeholder. The renderer blocks web image requests in Quick
+  Look and in the dev CLI's HTML. Markdown web images show their alt text.
 - [x] **JPEG size** (`432977f`). When size metadata is absent, Peek reads the size
   from the baseline or progressive JPEG header.
 - [ ] **Inline SVG and Markdown `data:` images.** They stay base64 in the HTML. Large SVG plots
@@ -249,9 +250,8 @@ pipeline, KaTeX, the web view). What is missing is a way in for each format.
 
 ## Engineering
 
-- [ ] **Harnesses into the repo.** The Swift harnesses (image modes, attack fixtures, image
-  benchmark) live in a scratch folder. As integration tests they would guard the security fixes
-  against regressions.
+- [ ] **Harnesses into the repo.** The Swift harnesses for image loading and security checks
+  live in a scratch folder. The end-to-end timing harness is in `scripts/timing`.
 - [x] **CI** (`237809d`). GitHub Actions runs the Rust tests and builds the macOS
   targets without signing. The tests and build passed locally.
 - [ ] **Bundle IDs and signing.** Still placeholders (see README).

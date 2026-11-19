@@ -29,10 +29,26 @@ const SAMPLES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/samples");
 
 /// The slowest grammars and the most common languages.
 const DEFAULT_SET: &[&str] = &[
-    "example.vue", "App.svelte", "app.tsx", "sample.jsx", "example.scss", "example.less",
-    "ring_buffer.hpp", "test.cpp", "test.php", "test.java", "ConcurrentEffectLaws.scala",
-    "syntax-test.ml", "FASM.asm", "battest.py", "test.jl", "output.rs", "main.go", "batgrep.sh",
-    "test.json", "example.yaml",
+    "example.vue",
+    "App.svelte",
+    "app.tsx",
+    "sample.jsx",
+    "example.scss",
+    "example.less",
+    "ring_buffer.hpp",
+    "test.cpp",
+    "test.php",
+    "test.java",
+    "ConcurrentEffectLaws.scala",
+    "syntax-test.ml",
+    "FASM.asm",
+    "battest.py",
+    "test.jl",
+    "output.rs",
+    "main.go",
+    "batgrep.sh",
+    "test.json",
+    "example.yaml",
 ];
 const SHAPES: &[&str] = &["plain", "dense", "nested", "literal"];
 
@@ -49,7 +65,10 @@ fn main() {
     if let Some(dir) = &args.write {
         std::fs::create_dir_all(dir).expect("create --write folder");
     }
-    println!("{:<28} {:<8} {:>6} {:>8} {:>8} {:>9} {:>7} {:>6}", "sample", "shape", "size", "load ms", "first ms", "total ms", "MB/s", "parts");
+    println!(
+        "{:<28} {:<8} {:>6} {:>8} {:>8} {:>9} {:>7} {:>6}",
+        "sample", "shape", "size", "load ms", "first ms", "total ms", "MB/s", "parts"
+    );
     for name in &args.samples {
         let path = Path::new(SAMPLES).join(name);
         let Ok(sample) = std::fs::read_to_string(&path) else {
@@ -59,9 +78,12 @@ fn main() {
         let load = time(|| nbhtml::render_file(name, sample.as_bytes(), &options())).0;
         for shape in &args.shapes {
             for &size in &args.sizes {
-                let Some(input) = make(&sample, name, shape, size) else { continue };
+                let Some(input) = make(&sample, name, shape, size) else {
+                    continue;
+                };
                 if let Some(dir) = &args.write {
-                    let file = dir.join(format!("{}-{shape}-{}{}", stem(name), label(size), ext_suffix(name)));
+                    let (stem, suffix) = name.rfind('.').map_or((name.as_str(), ""), |dot| name.split_at(dot));
+                    let file = dir.join(format!("{stem}-{shape}-{}{suffix}", label(size)));
                     std::fs::write(&file, &input).expect("write input");
                 }
                 let (mut first_ms, mut total_ms, mut parts) = (f64::INFINITY, f64::INFINITY, 0);
@@ -85,7 +107,6 @@ fn options() -> nbhtml::Options {
         asset_base: Some("peek://local/_peek/".into()),
         image_base: Some("peek://local/_img/".into()),
         notify: Some("bench".into()),
-        ..Default::default()
     }
 }
 
@@ -106,7 +127,11 @@ fn make(sample: &str, name: &str, shape: &str, size: usize) -> Option<String> {
     match shape {
         "plain" => fill(&mut out, size, sample, "\n\n"),
         "dense" => {
-            let dense: String = sample.lines().filter(|l| !l.trim().is_empty()).map(|l| format!("{l}\n")).collect();
+            let mut dense = String::new();
+            for line in sample.lines().filter(|line| !line.trim().is_empty()) {
+                dense.push_str(line);
+                dense.push('\n');
+            }
             fill(&mut out, size, dense.trim_end(), "\n");
         }
         "nested" => {
@@ -154,8 +179,8 @@ fn block(ext: &str) -> Option<(&'static str, &'static str)> {
 /// A comment or string that spans many lines.
 fn literal(ext: &str) -> Option<(&'static str, &'static str)> {
     Some(match ext {
-        "c" | "cc" | "cpp" | "h" | "hpp" | "cs" | "java" | "scala" | "kt" | "swift" | "go" | "rs" | "js"
-        | "jsx" | "mjs" | "ts" | "tsx" | "css" | "scss" | "less" | "php" => ("/*\n", "*/"),
+        "c" | "cc" | "cpp" | "h" | "hpp" | "cs" | "java" | "scala" | "kt" | "swift" | "go" | "rs" | "js" | "jsx"
+        | "mjs" | "ts" | "tsx" | "css" | "scss" | "less" | "php" => ("/*\n", "*/"),
         "py" | "pyi" => ("\"\"\"\n", "\"\"\""),
         "sh" | "bash" | "zsh" | "ksh" => ("cat <<'EOF'\n", "EOF"),
         "html" | "xml" | "vue" | "svelte" => ("<!--\n", "-->"),
@@ -176,20 +201,11 @@ fn ext(name: &str) -> String {
     name.rsplit_once('.').map_or("", |(_, e)| e).to_ascii_lowercase()
 }
 
-fn stem(name: &str) -> &str {
-    name.rsplit_once('.').map_or(name, |(s, _)| s)
-}
-
-fn ext_suffix(name: &str) -> String {
-    name.rsplit_once('.').map_or(String::new(), |(_, e)| format!(".{e}"))
-}
-
 fn time<T>(f: impl FnOnce() -> T) -> (f64, T) {
     let start = Instant::now();
     let out = f();
     (start.elapsed().as_secs_f64() * 1000.0, out)
 }
-
 
 fn label(bytes: usize) -> String {
     let mb = bytes as f64 / f64::from(1 << 20);
@@ -212,7 +228,7 @@ fn parse_args() -> Args {
     let mut args = Args {
         samples: Vec::new(),
         sizes: vec![1 << 20, 10 << 20],
-        shapes: SHAPES.iter().map(|s| s.to_string()).collect(),
+        shapes: SHAPES.iter().map(std::string::ToString::to_string).collect(),
         runs: 1,
         write: None,
     };
@@ -240,18 +256,18 @@ fn parse_args() -> Args {
         let mut names: Vec<String> = std::fs::read_dir(SAMPLES)
             .expect("samples folder")
             .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
-            .filter(|n| !n.starts_with("LICENSE") && !n.ends_with(".ipynb") && !is_markdown(n))
+            .filter(|name| !name.starts_with("LICENSE") && !is_document(name))
             .collect();
         names.sort();
         args.samples = names;
     } else if args.samples.is_empty() {
-        args.samples = DEFAULT_SET.iter().map(|s| s.to_string()).collect();
+        args.samples = DEFAULT_SET.iter().map(std::string::ToString::to_string).collect();
     }
     args
 }
 
-fn is_markdown(name: &str) -> bool {
-    matches!(ext(name).as_str(), "md" | "markdown" | "mdown" | "mkd" | "mdx" | "rmd" | "qmd")
+fn is_document(name: &str) -> bool {
+    matches!(ext(name).as_str(), "ipynb" | "md" | "markdown" | "mdown" | "mkd" | "mdx" | "rmd" | "qmd")
 }
 
 fn usage(error: &str) -> ! {

@@ -151,10 +151,8 @@ pub(crate) fn percent_script(ext: &str, text: &str) -> Option<Notebook> {
     if cells.len() > SCRIPT_CELLS {
         return None;
     }
-    let metadata = NotebookMetadata {
-        language_info: Some(LanguageInfo { name: lang.into() }),
-        ..NotebookMetadata::default()
-    };
+    let metadata =
+        NotebookMetadata { language_info: Some(LanguageInfo { name: lang.into() }), ..NotebookMetadata::default() };
     Some(Notebook { cells, metadata })
 }
 
@@ -173,7 +171,6 @@ fn python_strings(line: &str, mut open: Option<u8>) -> Option<u8> {
                 open = None;
                 i += 3;
             }
-            Some(_) => i += 1,
             None if c == b'#' => return None,
             None if c == b'"' || c == b'\'' => {
                 if b[i..].starts_with(&[c, c, c]) {
@@ -187,7 +184,7 @@ fn python_strings(line: &str, mut open: Option<u8>) -> Option<u8> {
                     i += 1;
                 }
             }
-            None => i += 1,
+            _ => i += 1,
         }
     }
     open
@@ -195,11 +192,13 @@ fn python_strings(line: &str, mut open: Option<u8>) -> Option<u8> {
 
 fn script_cell(source: &str, markdown: bool) -> Cell {
     if markdown {
-        let source = source.split_inclusive('\n').map(|line| {
-            line.strip_prefix("# ").unwrap_or_else(|| {
-                if line.trim_end_matches(['\r', '\n']) == "#" { &line[1..] } else { line }
+        let source = source
+            .split_inclusive('\n')
+            .map(|line| {
+                line.strip_prefix("# ")
+                    .unwrap_or_else(|| if line.trim_end_matches(['\r', '\n']) == "#" { &line[1..] } else { line })
             })
-        }).collect();
+            .collect();
         Cell::Markdown { source, attachments: HashMap::new() }
     } else {
         Cell::Code { source: source.into(), outputs: Vec::new(), execution_count: None }
@@ -207,7 +206,9 @@ fn script_cell(source: &str, markdown: bool) -> Cell {
 }
 
 fn upgrade_cell(cell: &mut Value) {
-    let Some(cell) = cell.as_object_mut() else { return };
+    let Some(cell) = cell.as_object_mut() else {
+        return;
+    };
     match cell.get("cell_type").and_then(Value::as_str) {
         Some("code") => {
             let input = cell.remove("input").unwrap_or_else(|| "".into());
@@ -237,9 +238,14 @@ fn upgrade_cell(cell: &mut Value) {
 /// nbformat 3 short output keys and their MIME types. Keys that are
 /// already MIME types (`text/html`) are kept as they are.
 const SHORT_KEYS: [(&str, &str); 9] = [
-    ("png", "image/png"), ("jpeg", "image/jpeg"), ("svg", "image/svg+xml"),
-    ("html", "text/html"), ("latex", "text/latex"), ("text", "text/plain"),
-    ("javascript", "application/javascript"), ("json", "application/json"),
+    ("png", "image/png"),
+    ("jpeg", "image/jpeg"),
+    ("svg", "image/svg+xml"),
+    ("html", "text/html"),
+    ("latex", "text/latex"),
+    ("text", "text/plain"),
+    ("javascript", "application/javascript"),
+    ("json", "application/json"),
     ("pdf", "application/pdf"),
 ];
 
@@ -386,7 +392,9 @@ impl MimeBundle {
 
     pub fn image_alt(&self) -> String {
         const LIMIT: usize = 1024;
-        let Some(value) = self.0.get("text/plain") else { return String::new() };
+        let Some(value) = self.0.get("text/plain") else {
+            return String::new();
+        };
         let parts = value.as_array().map_or(std::slice::from_ref(value), Vec::as_slice);
         let mut alt = String::new();
         for text in parts.iter().filter_map(Value::as_str) {
@@ -402,7 +410,7 @@ impl MimeBundle {
 
 /// Largest width or height Peek puts on an image, in CSS pixels. Sizes come
 /// from the notebook, which is untrusted.
-pub const MAX_SIDE: u64 = 16_384;
+pub const MAX_SIDE: u32 = 16_384;
 
 /// Displayed size of an image output, from output metadata such as
 /// `{"image/png": {"width": 400, "height": 300}}` (IPython's retina figures).
@@ -410,7 +418,7 @@ pub const MAX_SIDE: u64 = 16_384;
 pub fn image_size(metadata: &HashMap<String, Value>, mime: &str) -> (Option<u32>, Option<u32>) {
     let side = |key: &str| {
         let v = metadata.get(mime)?.get(key)?.as_f64()?;
-        (v >= 1.0).then(|| v.min(MAX_SIDE as f64) as u32)
+        (v >= 1.0).then(|| v.min(f64::from(MAX_SIDE)) as u32)
     };
     (side("width"), side("height"))
 }

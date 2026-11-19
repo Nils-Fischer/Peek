@@ -1,5 +1,7 @@
 //! Files other than notebooks, through `render_file`.
 
+use std::fmt::Write;
+
 use nbhtml::{Options, render_file};
 
 fn html(name: &str, bytes: &[u8]) -> String {
@@ -89,8 +91,12 @@ fn text_decoding_and_limits() {
 
 #[test]
 fn large_files_come_in_parts_that_join_to_one_document() {
-    let code: String = (0..40_000).map(|i| format!("fn f{i}() {{ let s = \"{i}\"; }}\n")).collect();
-    let opts = Options { asset_base: Some("peek://local/_peek/".into()), notify: Some("doc-1".into()), ..Default::default() };
+    let mut code = String::new();
+    for i in 0..40_000 {
+        writeln!(code, "fn f{i}() {{ let s = \"{i}\"; }}").unwrap();
+    }
+    let opts =
+        Options { asset_base: Some("peek://local/_peek/".into()), notify: Some("doc-1".into()), ..Default::default() };
     let parts: Vec<String> = nbhtml::render_stream("big.rs", code.as_bytes(), &opts).unwrap().map(|p| p.html).collect();
     assert!(parts.len() > 3, "{} parts", parts.len());
 
@@ -116,10 +122,7 @@ fn notebooks_still_render_through_render_file() {
 
 #[test]
 fn long_json_keeps_key_order_and_number_text() {
-    let data = format!(
-        r#"{{"zKey":1.2300e+02,"aKey": [{}0],"string":"keep ],\" here"}}"#,
-        "1,".repeat(11_000),
-    );
+    let data = format!(r#"{{"zKey":1.2300e+02,"aKey": [{}0],"string":"keep ],\" here"}}"#, "1,".repeat(11_000));
     let shown = html("data.geojson", data.as_bytes());
     assert!(shown.find("zKey").unwrap() < shown.find("aKey").unwrap());
     assert!(shown.contains("1.2300e+02"));
@@ -130,8 +133,7 @@ fn long_json_keeps_key_order_and_number_text() {
 #[test]
 fn ansi_log_keeps_colours_across_parts() {
     let log = format!("\x1b[31m{}\x1b[0mnormal\n", "warning <&>\n".repeat(5_000));
-    let parts: Vec<_> = nbhtml::render_stream("build.log", log.as_bytes(), &Options::default())
-        .unwrap().collect();
+    let parts: Vec<_> = nbhtml::render_stream("build.log", log.as_bytes(), &Options::default()).unwrap().collect();
     assert!(parts.len() > 3);
     for part in &parts[..parts.len() - 1] {
         assert!(part.html.contains(r#"<span class="ansi-fg-1">warning &lt;&amp;&gt;"#));
@@ -146,8 +148,8 @@ fn tables_keep_quoted_fields_and_limit_rows() {
     assert!(tsv.contains(r#"<td class="number">1.25</td>"#));
 
     let csv = "\"A, B\",2\n".repeat(2_010);
-    let parts: Vec<_> = nbhtml::render_stream("data.csv", csv.as_bytes(), &Options::default())
-        .unwrap().map(|part| part.html).collect();
+    let parts: Vec<_> =
+        nbhtml::render_stream("data.csv", csv.as_bytes(), &Options::default()).unwrap().map(|part| part.html).collect();
     assert!(parts.len() > 2);
     let output = parts.concat();
     assert_eq!(output.matches("<td>A, B</td>").count(), 2_000);
@@ -162,14 +164,14 @@ fn ts_files_can_be_code_or_video() {
     // Null packets (0x47 0x1F 0xFF 0x10, then 0xFF), from the middle of a
     // packet, as a recording can start.
     let mut video = vec![0xFF; 188 * 8];
-    for packet in video.chunks_exact_mut(188) {
+    for packet in video.as_chunks_mut::<188>().0 {
         packet[..4].copy_from_slice(&[0x47, 0x1F, 0xFF, 0x10]);
     }
     let result = render_file("video.ts", &video[50..], &Options::default());
     assert!(matches!(result, Err(nbhtml::Error::Binary)));
 
     // TypeScript with `G` every 188 bytes is still code.
-    let code: String = (0..4).map(|_| format!("{:<187}\n", "GET();")).collect();
+    let code = format!("{:<187}\n", "GET();").repeat(4);
     assert!(html("api.ts", code.as_bytes()).contains("GET"));
 }
 

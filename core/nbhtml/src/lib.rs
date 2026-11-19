@@ -1,4 +1,4 @@
-//! Render Jupyter notebooks (`.ipynb`) to one self-contained HTML document.
+//! Render Jupyter notebooks, Markdown, and other text files to HTML.
 //!
 //! Parsing (`ipynb`) follows the model of the `nbv` crate, with output
 //! metadata and Markdown attachments added. Rendering:
@@ -18,29 +18,23 @@ mod table;
 mod thumbnail;
 
 use base64::Engine;
-use rayon::prelude::*;
 use highlight::Kind;
 use ipynb::{Cell, MimeBundle, Notebook, Output, StreamName};
+use rayon::prelude::*;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::fmt::Write;
 
 pub use thumbnail::thumbnail_json;
 
-/// Options for [`render_notebook`].
-#[derive(Debug, Default, Clone)]
+/// Options for [`render_stream`] and [`render_file`].
+#[derive(Debug, Default)]
 pub struct Options {
-    /// URL of the `assets/` folder (KaTeX, `peek.js`), with a trailing slash.
-    /// When `None`, no scripts or asset styles are linked (math stays raw TeX).
+    /// URL of the web assets folder (KaTeX, `peek.js`), with a trailing slash.
+    /// Without it, no bundled assets are linked and math stays raw TeX.
     pub asset_base: Option<String>,
-    /// Document title. Defaults to "Notebook".
-    pub title: Option<String>,
-    /// Let `https:` images load. Off in Quick Look: a preview makes no
-    /// network requests. When off, Markdown images from the web show their
-    /// alt text instead.
-    pub remote_images: bool,
     /// URL that output images are served under, with a trailing slash. When
-    /// set, [`render`] returns them as bytes in [`Rendered::images`] and the
+    /// set, [`render_file`] returns them as bytes in [`Rendered::images`] and the
     /// page links them, lazily loaded, instead of embedding base64 `data:`
     /// URIs: WebKit loads image-heavy notebooks about twice as fast.
     pub image_base: Option<String>,
@@ -89,7 +83,6 @@ const INLINE_LIMIT: usize = 32 << 20;
 /// Settings every cell needs.
 struct Ctx<'a> {
     lang: &'a str,
-    remote_images: bool,
     image_base: Option<&'a str>,
 }
 
@@ -111,24 +104,17 @@ impl std::fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-/// Parse notebook JSON and render it to a full HTML document, with images
-/// embedded (`opts.image_base` is ignored).
-pub fn render_notebook(json: &str, opts: &Options) -> Result<String, Error> {
-    let opts = Options { image_base: None, ..opts.clone() };
-    render(json, &opts).map(|r| r.html)
-}
-
-/// Like [`render_notebook`], but output images come apart in
-/// [`Rendered::images`] when `opts.image_base` is set.
-pub fn render(json: &str, opts: &Options) -> Result<Rendered, Error> {
-    let nb = Notebook::parse(json).map_err(Error::Parse)?;
-    let title = opts.title.as_deref().unwrap_or("Notebook");
-    Ok(Stream::new(cells(nb, opts), "nb", title, opts).into_rendered())
-}
-
 /// Like [`render_stream`], but all parts at once.
+///
+/// # Errors
+/// Returns the same errors as [`render_stream`].
 pub fn render_file(name: &str, bytes: &[u8], opts: &Options) -> Result<Rendered, Error> {
-    render_stream(name, bytes, opts).map(Stream::into_rendered)
+    let mut rendered = Rendered { html: String::new(), images: Vec::new() };
+    for part in render_stream(name, bytes, opts)? {
+        rendered.html.push_str(&part.html);
+        rendered.images.extend(part.images);
+    }
+    Ok(rendered)
 }
 
 /// Largest part of a text file that Peek shows: a safety limit for memory.
@@ -143,17 +129,19 @@ const MARKDOWN_LIMIT: usize = 4 << 20;
 
 /// Render any file Peek shows, in parts: a notebook, Markdown, or other
 /// text (code, data, logs). `name`, the file name, picks the renderer and
-/// the grammar, and is the title unless `opts.title` is set. Errors (not a
-/// notebook, binary) come here; the parts cannot fail.
+/// the grammar, and is the title.
+///
+/// # Errors
+/// Returns [`Error::Parse`] for invalid notebooks and [`Error::Binary`] for
+/// binary files. Rendering the parts cannot fail.
 pub fn render_stream(name: &str, bytes: &[u8], opts: &Options) -> Result<Stream, Error> {
-    let title = opts.title.as_deref().unwrap_or(name);
     let ext = name.rsplit_once('.').map_or("", |(_, e)| e).to_ascii_lowercase();
     if ext == "ts" && is_mpeg_ts(bytes) {
         return Err(Error::Binary);
     }
     if ext == "ipynb" {
         let nb = Notebook::parse(&String::from_utf8_lossy(bytes)).map_err(Error::Parse)?;
-        return Ok(Stream::new(cells(nb, opts), "nb", title, opts));
+        return Ok(Stream::new(cells(nb, opts), "nb", name, opts));
     }
     let delimiter = match ext.as_str() {
         "tsv" => Some(b'\t'),
@@ -165,19 +153,18 @@ pub fn render_stream(name: &str, bytes: &[u8], opts: &Options) -> Result<Stream,
     let text = decode(shown).ok_or(Error::Binary)?;
     if let Some(delimiter) = delimiter {
         let table = table::Stream::new(text, delimiter, shown.len() < bytes.len());
-        return Ok(Stream::new(Body::Table(table), "table", title, opts));
+        return Ok(Stream::new(Body::Table(table), "table", name, opts));
     }
-    let markdown = matches!(ext.as_str(), "md" | "markdown" | "mdown" | "mkd" | "mdx" | "rmd" | "qmd");
-    if markdown && text.len() <= MARKDOWN_LIMIT {
+    if markdown::is_markdown(&ext) && text.len() <= MARKDOWN_LIMIT {
         let (front, rest) = match markdown::front_matter(&text) {
             Some((lang, front, rest)) => (highlight::code_block(front, lang), rest),
             None => (String::new(), text.as_str()),
         };
         let mut math = false;
         let chunks = matches!(ext.as_str(), "rmd" | "qmd");
-        let html = markdown::to_html(rest, &mut math, opts.remote_images, &mut |_| None, chunks);
+        let html = markdown::to_html(rest, &mut math, &mut |_| None, chunks);
         let body = Body::Whole(Some((format!(r#"<div class="md">{front}{html}</div>"#), math)));
-        return Ok(Stream::new(body, "nb", title, opts));
+        return Ok(Stream::new(body, "nb", name, opts));
     }
     // Old Mac text ends its lines with CR only; WebKit shows them as lines,
     // so the parsers and the line numbers must see them too.
@@ -187,7 +174,7 @@ pub fn render_stream(name: &str, bytes: &[u8], opts: &Options) -> Result<Stream,
     if text.len() <= MARKDOWN_LIMIT
         && let Some(nb) = ipynb::percent_script(&ext, &text)
     {
-        return Ok(Stream::new(cells(nb, opts), "nb", title, opts));
+        return Ok(Stream::new(cells(nb, opts), "nb", name, opts));
     }
     let text = if matches!(ext.as_str(), "json" | "geojson" | "jsonc" | "json5")
         && text.split_inclusive('\n').any(|line| line.len() > highlight::LONG_LINE)
@@ -199,7 +186,7 @@ pub fn render_stream(name: &str, bytes: &[u8], opts: &Options) -> Result<Stream,
     // The gutter is as wide as the last line number it shows.
     let lines = text.bytes().filter(|&b| b == b'\n').count() + 1;
     let digits = lines.min(GUTTER_LINES).to_string().len().max(2);
-    let mut stream = Stream::new(Body::Text(highlight::file_stream(text, name)), "code", title, opts);
+    let mut stream = Stream::new(Body::Text(highlight::file_stream(text, name)), "code", name, opts);
     if let Some(head) = &mut stream.head
         && head.ends_with(r#"<pre class="hl">"#)
     {
@@ -224,7 +211,6 @@ pub struct Stream {
     nonce: String,
     layout: &'static str,
     asset_base: Option<String>,
-    early_script: bool,
     /// `Options::notify`, cleaned.
     notify: Option<String>,
     math: bool,
@@ -282,20 +268,21 @@ impl Stream {
     fn new(body: Body, layout: &'static str, title: &str, opts: &Options) -> Stream {
         let nonce = nonce();
         let asset_base = opts.asset_base.clone();
-        let notify: Option<String> = opts.notify.as_ref().map(|t| t.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect());
-        let early_script = layout == "nb" && !opts.remote_images && asset_base.is_some();
-        let head = head(title, opts, &nonce, layout, early_script.then(|| notify.as_deref().unwrap_or_default()));
-        Stream { body, head: Some(head), nonce, layout, asset_base, early_script, notify, math: false, ended: false, line: 1, note: None }
-    }
-
-    /// All parts as one document.
-    pub fn into_rendered(self) -> Rendered {
-        let mut rendered = Rendered { html: String::new(), images: Vec::new() };
-        for part in self {
-            rendered.html.push_str(&part.html);
-            rendered.images.extend(part.images);
+        let notify: Option<String> =
+            opts.notify.as_ref().map(|t| t.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect());
+        let head = head(title, opts, &nonce, layout, notify.as_deref().unwrap_or_default());
+        Stream {
+            body,
+            head: Some(head),
+            nonce,
+            layout,
+            asset_base,
+            notify,
+            math: false,
+            ended: false,
+            line: 1,
+            note: None,
         }
-        rendered
     }
 
     /// The end of the document: KaTeX when a part may hold math. It loads
@@ -318,10 +305,6 @@ impl Stream {
 <script defer nonce="{nonce}" src="{base}katex/katex.min.js"></script>
 <script defer nonce="{nonce}" src="{base}katex/contrib/auto-render.min.js"></script>"#,
             );
-            if !self.early_script {
-                let token = self.notify.as_deref().unwrap_or_default();
-                let _ = write!(tail, r#"<script defer nonce="{nonce}" src="{base}peek.js" data-token="{token}"></script>"#);
-            }
         }
         tail.push_str("</body></html>\n");
         tail
@@ -392,7 +375,12 @@ impl Iterator for Stream {
             },
         };
         self.math |= math;
-        if let (true, Some(token), false) = (first, &self.notify, math) {
+        // With math, peek.js posts the messages once KaTeX is done; without
+        // assets there is no peek.js.
+        if first
+            && let Some(token) = &self.notify
+            && !(math && self.asset_base.is_some())
+        {
             let _ = write!(html, r#"<script nonce="{}">{}</script>"#, self.nonce, shown_js(token));
         }
         if !more {
@@ -412,7 +400,6 @@ struct Cells {
     nb: Notebook,
     lang: String,
     next: usize,
-    remote_images: bool,
     image_base: Option<String>,
 }
 
@@ -422,9 +409,8 @@ const FIRST_PX: usize = 2000;
 const WAVE_PX: usize = 40_000;
 
 fn cells(nb: Notebook, opts: &Options) -> Body {
-    let lang = notebook_language(&nb);
-    let (remote_images, image_base) = (opts.remote_images, opts.image_base.clone());
-    Body::Cells(Cells { nb, lang, next: 0, remote_images, image_base })
+    let lang = metadata_language(&nb.metadata);
+    Body::Cells(Cells { nb, lang, next: 0, image_base: opts.image_base.clone() })
 }
 
 impl Cells {
@@ -438,7 +424,7 @@ impl Cells {
             end += 1;
         }
         self.next = end;
-        let ctx = Ctx { lang: &self.lang, remote_images: self.remote_images, image_base: self.image_base.as_deref() };
+        let ctx = Ctx { lang: &self.lang, image_base: self.image_base.as_deref() };
         let rendered: Vec<(String, Found)> = cells[start..end]
             .par_iter()
             .enumerate()
@@ -465,7 +451,8 @@ impl Cells {
 /// The end may be cut inside a character: that character is dropped.
 fn decode(bytes: &[u8]) -> Option<String> {
     let utf16 = |be: bool| {
-        let units = bytes[2..].chunks_exact(2).map(|p| if be { u16::from_be_bytes([p[0], p[1]]) } else { u16::from_le_bytes([p[0], p[1]]) });
+        let (pairs, _) = bytes[2..].as_chunks::<2>();
+        let units = pairs.iter().map(|&pair| if be { u16::from_be_bytes(pair) } else { u16::from_le_bytes(pair) });
         char::decode_utf16(units).map(|c| c.unwrap_or('\u{fffd}')).collect()
     };
     match bytes {
@@ -509,10 +496,6 @@ pub(crate) fn is_mpeg_ts(bytes: &[u8]) -> bool {
     !text && synced
 }
 
-fn notebook_language(nb: &Notebook) -> String {
-    metadata_language(&nb.metadata)
-}
-
 fn metadata_language(m: &ipynb::NotebookMetadata) -> String {
     let name = m
         .language_info
@@ -537,7 +520,7 @@ fn render_cell(out: &mut String, found: &mut Found, cell: &Cell, ctx: &Ctx) {
             out.push_str(r#"<div class="prompt"></div><div class="md">"#);
             let mut math = found.math;
             let mut attachment = |name: &str| attachment_url(found, ctx, attachments, name);
-            out.push_str(&markdown::to_html(source, &mut math, ctx.remote_images, &mut attachment, false));
+            out.push_str(&markdown::to_html(source, &mut math, &mut attachment, false));
             found.math = math;
             out.push_str("</div></div>\n");
         }
@@ -606,11 +589,7 @@ fn render_output(out: &mut String, found: &mut Found, ctx: &Ctx, output: &Output
             out.push_str("</div>");
         }
         Output::Error { ename, evalue, traceback } => {
-            let text = if traceback.is_empty() {
-                format!("{ename}: {evalue}")
-            } else {
-                traceback.join("\n")
-            };
+            let text = if traceback.is_empty() { format!("{ename}: {evalue}") } else { traceback.join("\n") };
             let _ = write!(
                 out,
                 r#"<div class="prompt"></div><div class="output error"><pre>{}</pre></div>"#,
@@ -636,11 +615,8 @@ impl StreamOutput {
         if self.cut || chunk.is_empty() {
             return;
         }
-        let mut end = if self.lines == OUTPUT_LINES {
-            0
-        } else {
-            chunk.floor_char_boundary(OUTPUT_BYTES - self.text.len())
-        };
+        let mut end =
+            if self.lines == OUTPUT_LINES { 0 } else { chunk.floor_char_boundary(OUTPUT_BYTES - self.text.len()) };
         for (at, byte) in chunk.bytes().take(end).enumerate() {
             if byte == b'\n' {
                 self.lines += 1;
@@ -692,14 +668,11 @@ fn render_bundle(out: &mut String, found: &mut Found, ctx: &Ctx, data: &MimeBund
         found.math |= may_have_tex(&html);
         // Custom-styled HTML usually assumes a white page; show it on a light
         // card. pandas tables follow the page theme.
-        let class = if html.contains("<style") && !html.contains(r#"class="dataframe""#) {
-            "html light-card"
-        } else {
-            "html"
-        };
+        let class =
+            if html.contains("<style") && !html.contains(r#"class="dataframe""#) { "html light-card" } else { "html" };
         let _ = write!(out, r#"<div class="{class}">{html}</div>"#);
     } else if let Some(md) = data.text("text/markdown") {
-        let html = markdown::to_html(&md, &mut found.math, ctx.remote_images, &mut |_| None, false);
+        let html = markdown::to_html(&md, &mut found.math, &mut |_| None, false);
         let _ = write!(out, r#"<div class="md">{html}</div>"#);
     } else if let Some(tex) = data.text("text/latex") {
         found.math = true;
@@ -714,16 +687,23 @@ fn render_bundle(out: &mut String, found: &mut Found, ctx: &Ctx, data: &MimeBund
 /// retina figures store pixels at twice their displayed size). With
 /// `ctx.image_base`, a raster image is decoded into `found.images` and
 /// linked; otherwise it is embedded as a `data:` URI.
-fn render_image(out: &mut String, found: &mut Found, ctx: &Ctx, data: &MimeBundle, meta: &HashMap<String, Value>) -> bool {
-    let Some((mime, src)) = image_data_uri(data) else { return false };
+fn render_image(
+    out: &mut String,
+    found: &mut Found,
+    ctx: &Ctx,
+    data: &MimeBundle,
+    meta: &HashMap<String, Value>,
+) -> bool {
+    let Some((mime, src)) = image_data_uri(data) else {
+        return false;
+    };
     let mut size = ipynb::image_size(meta, mime);
     let base = ctx.image_base.filter(|_| mime != "image/svg+xml");
-    let bytes = if base.is_some() || (mime == "image/jpeg" && size == (None, None)) {
-        data_uri_bytes(&src)
-    } else {
-        None
-    };
-    if size == (None, None) && let Some(bytes) = &bytes {
+    let bytes =
+        if base.is_some() || (mime == "image/jpeg" && size == (None, None)) { data_uri_bytes(&src) } else { None };
+    if size == (None, None)
+        && let Some(bytes) = &bytes
+    {
         let dimensions = match mime {
             "image/png" => png_size(bytes),
             "image/jpeg" => jpeg_size(bytes),
@@ -741,14 +721,14 @@ fn render_image(out: &mut String, found: &mut Found, ctx: &Ctx, data: &MimeBundl
     if let Some(h) = size.1 {
         let _ = write!(size_attrs, r#" height="{h}""#);
     }
-    let size = size_attrs;
     let alt = escape(&data.image_alt());
     match linked {
         Some(url) => {
-            let _ = write!(out, r#"<img alt="{alt}" src="{}" loading="lazy" decoding="async"{size}>"#, escape(&url));
+            let _ =
+                write!(out, r#"<img alt="{alt}" src="{}" loading="lazy" decoding="async"{size_attrs}>"#, escape(&url));
         }
         None => {
-            let _ = write!(out, r#"<img alt="{alt}" src="{}"{size}>"#, escape(&src));
+            let _ = write!(out, r#"<img alt="{alt}" src="{}"{size_attrs}>"#, escape(&src));
         }
     }
     true
@@ -763,7 +743,7 @@ fn png_size(png: &[u8]) -> Option<(u32, u32)> {
     let side = |at: usize| {
         let b = png.get(at..at + 4)?;
         let v = u32::from_be_bytes([b[0], b[1], b[2], b[3]]);
-        (v >= 1).then(|| v.min(ipynb::MAX_SIDE as u32))
+        (v >= 1).then(|| v.min(ipynb::MAX_SIDE))
     };
     Some((side(16)?, side(20)?))
 }
@@ -789,8 +769,8 @@ fn jpeg_size(jpeg: &[u8]) -> Option<(u32, u32)> {
         let segment = payload.get(..length)?;
         if matches!(marker, 0xc0 | 0xc2) && length >= 8 {
             let side = |at| {
-                let value = u16::from_be_bytes(segment.get(at..at + 2)?.try_into().ok()?) as u32;
-                (value > 0).then(|| value.min(ipynb::MAX_SIDE as u32))
+                let value = u32::from(u16::from_be_bytes(segment.get(at..at + 2)?.try_into().ok()?));
+                (value > 0).then(|| value.min(ipynb::MAX_SIDE))
             };
             return Some((side(5)?, side(3)?));
         }
@@ -813,17 +793,18 @@ fn store_image(found: &mut Found, mime: &'static str, bytes: Vec<u8>, kind: &str
 
 fn data_uri_bytes(uri: &str) -> Option<Vec<u8>> {
     let (head, payload) = uri.split_once(',')?;
-    if head.ends_with(";base64") {
-        base64::engine::general_purpose::STANDARD.decode(payload).ok()
-    } else {
-        None
-    }
+    if head.ends_with(";base64") { base64::engine::general_purpose::STANDARD.decode(payload).ok() } else { None }
 }
 
 /// URL for `attachment:<name>` in a Markdown cell. With an image base, each
 /// attachment is stored once and linked; otherwise it is embedded, up to
 /// `INLINE_LIMIT` bytes per cell.
-fn attachment_url(found: &mut Found, ctx: &Ctx, attachments: &HashMap<String, MimeBundle>, name: &str) -> Option<String> {
+fn attachment_url(
+    found: &mut Found,
+    ctx: &Ctx,
+    attachments: &HashMap<String, MimeBundle>,
+    name: &str,
+) -> Option<String> {
     if let (Some(base), Some(path)) = (ctx.image_base, found.attachment_paths.get(name)) {
         return Some(format!("{base}{path}"));
     }
@@ -839,7 +820,7 @@ fn attachment_url(found: &mut Found, ctx: &Ctx, attachments: &HashMap<String, Mi
 
 /// The richest image in `data` as a `data:` URI. SVG becomes base64 too:
 /// it is shown with `<img>`, so scripts inside it cannot run.
-pub(crate) fn image_data_uri(data: &MimeBundle) -> Option<(&'static str, String)> {
+fn image_data_uri(data: &MimeBundle) -> Option<(&'static str, String)> {
     if let Some(svg) = data.text("image/svg+xml") {
         let b64 = base64::engine::general_purpose::STANDARD.encode(svg.as_bytes());
         return Some(("image/svg+xml", format!("data:image/svg+xml;base64,{b64}")));
@@ -868,10 +849,11 @@ fn render_needs_js(out: &mut String, found: &mut Found, ctx: &Ctx, data: &MimeBu
         Some(text) => {
             let _ = write!(out, "<pre>{}</pre>", ansi::to_html(&text));
         }
-        None => out.push_str(r#"<div class="needs-js">Interactive output: open the notebook in Jupyter to see it.</div>"#),
+        None => {
+            out.push_str(r#"<div class="needs-js">Interactive output: open the notebook in Jupyter to see it.</div>"#);
+        }
     }
 }
-
 
 /// Rough height in px of a cell. With `content-visibility: auto`, WebKit
 /// skips layout of off-screen cells and uses this size instead, so the
@@ -910,23 +892,25 @@ fn estimate_height(cell: &Cell) -> usize {
                 }
                 streams += (breaks + usize::from(open)).clamp(1, OUTPUT_LINES) * CODE_LINE;
             }
-            let outputs: usize = streams + outputs
-                .iter()
-                .map(|o| match o {
-                    Output::Stream { .. } => 0,
-                    Output::Error { traceback, .. } => traceback.iter().map(|t| lines(t)).sum::<usize>() * CODE_LINE,
-                    Output::ExecuteResult { data, metadata, .. } | Output::DisplayData { data, metadata } => {
-                        if let Some(mime) = data.mimes().find(|m| m.starts_with("image/")) {
-                            ipynb::image_size(metadata, mime).1.map_or(320, |h| h as usize)
-                        } else if let Some(html) = data.text("text/html") {
-                            html.matches("<tr").count().max(1) * 26 + 20
-                        } else {
-                            data.text("text/plain").as_deref().map_or(0, lines) * CODE_LINE
+            let outputs: usize = streams
+                + outputs
+                    .iter()
+                    .map(|o| match o {
+                        Output::Stream { .. } | Output::Unknown => 0,
+                        Output::Error { traceback, .. } => {
+                            traceback.iter().map(|t| lines(t)).sum::<usize>() * CODE_LINE
                         }
-                    }
-                    Output::Unknown => 0,
-                })
-                .sum::<usize>();
+                        Output::ExecuteResult { data, metadata, .. } | Output::DisplayData { data, metadata } => {
+                            if let Some(mime) = data.mimes().find(|m| m.starts_with("image/")) {
+                                ipynb::image_size(metadata, mime).1.map_or(320, |h| h as usize)
+                            } else if let Some(html) = data.text("text/html") {
+                                html.matches("<tr").count().max(1) * 26 + 20
+                            } else {
+                                data.text("text/plain").as_deref().map_or(0, lines) * CODE_LINE
+                            }
+                        }
+                    })
+                    .sum::<usize>();
             lines(source) * CODE_LINE + 20 + outputs
         }
         Cell::Unknown => 0,
@@ -951,10 +935,7 @@ fn has_char_reference(html: &str, chars: &[char]) -> bool {
             None => (10, rest),
         };
         let end = digits.find(|c: char| !c.is_digit(radix)).unwrap_or(digits.len());
-        u32::from_str_radix(&digits[..end], radix)
-            .ok()
-            .and_then(char::from_u32)
-            .is_some_and(|c| chars.contains(&c))
+        u32::from_str_radix(&digits[..end], radix).ok().and_then(char::from_u32).is_some_and(|c| chars.contains(&c))
     })
 }
 
@@ -976,14 +957,15 @@ fn latex_as_display(tex: &str) -> String {
 /// `<main>`: `nb` (a column of cells or Markdown) or `code` (a whole file,
 /// without a frame). Load the image error handler before the first image.
 /// KaTeX comes in the tail, when the renderer knows if the page has math.
-fn head(title: &str, opts: &Options, nonce: &str, layout: &str, image_fallback: Option<&str>) -> String {
+fn head(title: &str, opts: &Options, nonce: &str, layout: &str, token: &str) -> String {
     let title = escape(title);
     // Hosts serve assets from a custom scheme (peek://); allow it by name.
     let assets = opts.asset_base.as_deref().map(escape).unwrap_or_default();
-    let remote = if opts.remote_images { " https:" } else { "" };
-    let script = image_fallback.map_or_else(String::new, |token| {
-        format!(r#"<script nonce="{nonce}" src="{assets}peek.js" data-token="{token}" data-image-fallback></script>"#)
-    });
+    let script = if layout == "nb" && opts.asset_base.is_some() {
+        format!(r#"<script nonce="{nonce}" src="{assets}peek.js" data-token="{token}"></script>"#)
+    } else {
+        String::new()
+    };
     let start = match layout {
         "code" => r#"<pre class="hl">"#,
         "table" => r#"<table class="delimited"><tbody>"#,
@@ -992,7 +974,7 @@ fn head(title: &str, opts: &Options, nonce: &str, layout: &str, image_fallback: 
     format!(
         r#"<!doctype html>
 <html><head><meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; script-src 'nonce-{nonce}'; style-src 'unsafe-inline' 'self' file: {assets}; font-src 'self' file: data: {assets}; img-src 'self' file: data: {assets}{remote}">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; script-src 'nonce-{nonce}'; style-src 'unsafe-inline' 'self' file: {assets}; font-src 'self' file: data: {assets}; img-src 'self' file: data: {assets}">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <title>{title}</title>
@@ -1009,10 +991,7 @@ fn nonce() -> String {
     use std::hash::{BuildHasher, Hasher};
     let mut h = std::collections::hash_map::RandomState::new().build_hasher();
     h.write_u128(
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or_default(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or_default(),
     );
     format!("{:016x}", h.finish())
 }

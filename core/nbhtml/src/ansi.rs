@@ -33,11 +33,7 @@ impl Style {
             match color {
                 Some(Color::Basic(n)) => classes.push(format!("ansi-{kind}-{n}")),
                 Some(Color::Rgb(r, g, b)) => {
-                    let prop = if kind == "fg" {
-                        "color"
-                    } else {
-                        "background-color"
-                    };
+                    let prop = if kind == "fg" { "color" } else { "background-color" };
                     let _ = write!(css, "{prop}:#{r:02x}{g:02x}{b:02x};");
                 }
                 None => {}
@@ -90,9 +86,9 @@ impl Style {
                     let (color, used) = extended_color(&params[i + 1..]);
                     if let Some(c) = color {
                         if p == 38 {
-                            self.fg = Some(c)
+                            self.fg = Some(c);
                         } else {
-                            self.bg = Some(c)
+                            self.bg = Some(c);
                         }
                     }
                     i += used;
@@ -105,10 +101,12 @@ impl Style {
 }
 
 /// `5;n` (256-color) or `2;r;g;b` (truecolor). Returns params consumed.
+/// A value over 255 makes no color.
 fn extended_color(rest: &[u16]) -> (Option<Color>, usize) {
+    let byte = |v: &u16| u8::try_from(*v).ok();
     match rest {
-        [5, n, ..] => (Some(color_256(*n as u8)), 2),
-        [2, r, g, b, ..] => (Some(Color::Rgb(*r as u8, *g as u8, *b as u8)), 4),
+        [5, n, ..] => (byte(n).map(color_256), 2),
+        [2, r, g, b, ..] => (byte(r).zip(byte(g)).zip(byte(b)).map(|((r, g), b)| Color::Rgb(r, g, b)), 4),
         _ => (None, rest.len()),
     }
 }
@@ -219,8 +217,8 @@ impl Renderer {
 pub(crate) fn apply_carriage_returns(s: &str) -> Cow<'_, str> {
     // CRLF line ends write over nothing (the HTML parser makes them LF).
     let bytes = s.as_bytes();
-    let lone = |at: usize| bytes.get(at + 1) != Some(&b'\n');
-    if !bytes.iter().enumerate().any(|(at, &b)| b == b'\r' && lone(at)) {
+    let is_lone_cr = |at: usize| bytes.get(at + 1) != Some(&b'\n');
+    if !bytes.iter().enumerate().any(|(at, &b)| b == b'\r' && is_lone_cr(at)) {
         return Cow::Borrowed(s);
     }
     let mut out = String::with_capacity(s.len());

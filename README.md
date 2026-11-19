@@ -87,11 +87,12 @@ With Homebrew's `rustup`, put its proxies on `PATH`: `export PATH="/opt/homebrew
 
 Notebooks are untrusted. Each render carries a Content Security Policy with a fresh nonce, so only
 Peek's own scripts run; `<script>` in outputs or markdown does not. SVG outputs load as `<img>`.
-The web view may only show the rendered document: other navigations (links to local files,
-`<meta http-equiv="refresh">`) are cancelled; clicked web and mail links open in the default app.
+The web view shows the rendered document and allows links within the page. On macOS, clicked
+web and mail links open in the default app. The web view cancels other navigations.
 
-Images: Quick Look makes no network requests and reads only the notebook, so web images show
-their alt text and images next to the notebook show a placeholder.
+The renderer blocks web image requests in Quick Look and in the dev CLI's HTML. Markdown web
+images show their alt text. Quick Look reads only the file being previewed, so images next to
+it show a placeholder.
 
 ## License
 
