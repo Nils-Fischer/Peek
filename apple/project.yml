@@ -92,7 +92,11 @@ targets:
   Peek:
     type: application
     platform: macOS
-    sources: [Peek]
+    sources: &appSources
+      - Peek
+      - path: Support/AppIcon.icon
+        type: file
+        buildPhase: resources
     dependencies:
       - target: PeekPreview
       - target: PeekThumbnail
@@ -100,6 +104,7 @@ targets:
       base:
         <<: *macSigning
         PRODUCT_BUNDLE_IDENTIFIER: app.peek.Peek
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
     info:
       path: Support/Peek-macOS.plist
       properties:
@@ -154,7 +159,7 @@ targets:
   Peek-iOS:
     type: application
     platform: iOS
-    sources: [Peek]
+    sources: *appSources
     dependencies:
       - target: PeekPreview-iOS
       - target: PeekThumbnail-iOS
@@ -162,6 +167,7 @@ targets:
       base:
         PRODUCT_NAME: Peek
         PRODUCT_BUNDLE_IDENTIFIER: app.peek.Peek
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         CODE_SIGN_STYLE: Automatic
         TARGETED_DEVICE_FAMILY: "1,2"
         EXCLUDED_ARCHS[sdk=iphonesimulator*]: x86_64

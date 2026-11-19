@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="209 187 830 830">
+<defs>
+<radialGradient id="warm" gradientUnits="userSpaceOnUse" gradientTransform="translate(850 485) scale(352 360)" cx="0" cy="0" r="1">
+  <stop offset="0" stop-color="#ffac91" stop-opacity="0.42"/>
+  <stop offset="0.48" stop-color="#f6b6aa" stop-opacity="0.19"/>
+  <stop offset="1" stop-color="#f9c3b4" stop-opacity="0"/>
+</radialGradient>
+<radialGradient id="cool" gradientUnits="userSpaceOnUse" gradientTransform="translate(723 831) scale(351 267)" cx="0" cy="0" r="1">
+  <stop offset="0" stop-color="#a0a5ce" stop-opacity="0.45"/>
+  <stop offset="0.6" stop-color="#abb1d5" stop-opacity="0.15"/>
+  <stop offset="1" stop-color="#a0abd2" stop-opacity="0"/>
+</radialGradient>
+<radialGradient id="pearl" gradientUnits="userSpaceOnUse" gradientTransform="translate(377 898) scale(310 230)" cx="0" cy="0" r="1">
+  <stop offset="0" stop-color="#fffaf2" stop-opacity="0.86"/>
+  <stop offset="0.6" stop-color="#fff9f5" stop-opacity="0.42"/>
+  <stop offset="1" stop-color="#fff8f8" stop-opacity="0"/>
+</radialGradient>
+<radialGradient id="cast" gradientUnits="userSpaceOnUse" gradientTransform="translate(616 848) scale(294 151)" cx="0" cy="0" r="1">
+  <stop offset="0" stop-color="#666889" stop-opacity="0.23"/>
+  <stop offset="0.5" stop-color="#747697" stop-opacity="0.14"/>
+  <stop offset="1" stop-color="#787a9d" stop-opacity="0"/>
+</radialGradient>
+</defs>
+<rect x="209" y="187" width="830" height="830" fill="url(#warm)"/>
+<rect x="209" y="187" width="830" height="830" fill="url(#cool)"/>
+<rect x="209" y="187" width="830" height="830" fill="url(#pearl)"/>
+<rect x="209" y="187" width="830" height="830" fill="url(#cast)"/>
+</svg>

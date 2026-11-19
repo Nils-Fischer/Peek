@@ -21,6 +21,8 @@ other text in about 220 languages.
 
 ## Build the apps
 
+Use Xcode 26 or later to compile the Icon Composer app icon.
+
 ```sh
 ./scripts/build-core.sh            # after any change under core/
 cd apple && xcodegen && open Peek.xcodeproj

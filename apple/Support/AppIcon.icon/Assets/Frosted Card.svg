@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="209 187 830 830">
+<defs>
+<linearGradient id="body" gradientUnits="userSpaceOnUse" x1="371" y1="506" x2="705" y2="881">
+  <stop offset="0" stop-color="#f1f3fa" stop-opacity="1"/>
+  <stop offset="0.46" stop-color="#eaebf4" stop-opacity="1"/>
+  <stop offset="0.77" stop-color="#d7d8e8" stop-opacity="1"/>
+  <stop offset="1" stop-color="#e6eaf6" stop-opacity="1"/>
+</linearGradient>
+<radialGradient id="light" gradientUnits="userSpaceOnUse" gradientTransform="translate(381 557) scale(194 326)" cx="0" cy="0" r="1">
+  <stop offset="0" stop-color="#ffffff" stop-opacity="0.18"/>
+  <stop offset="1" stop-color="#fbf8fe" stop-opacity="0"/>
+</radialGradient>
+<radialGradient id="shade" gradientUnits="userSpaceOnUse" gradientTransform="translate(697 662) scale(202 215)" cx="0" cy="0" r="1">
+  <stop offset="0" stop-color="#8d8fbc" stop-opacity="0.41"/>
+  <stop offset="0.54" stop-color="#a4a2cf" stop-opacity="0.3"/>
+  <stop offset="1" stop-color="#b2add0" stop-opacity="0"/>
+</radialGradient>
+<linearGradient id="rim" gradientUnits="userSpaceOnUse" x1="488" y1="472" x2="588" y2="904">
+  <stop offset="0" stop-color="#ffffff" stop-opacity="0.92"/>
+  <stop offset="0.29" stop-color="#fcfaff" stop-opacity="0.72"/>
+  <stop offset="0.63" stop-color="#fffffd" stop-opacity="0.39"/>
+  <stop offset="1" stop-color="#f7fbff" stop-opacity="0.88"/>
+</linearGradient>
+</defs>
+<path d="M 361,527 C 361,482 393,451 432,462 L 657,520 C 696,530 721,557 721,600 L 721,841 C 721,888 696,916 651,904 L 416,844 C 380,835 361,809 361,770 Z" fill="url(#body)"/>
+<path d="M 361,527 C 361,482 393,451 432,462 L 657,520 C 696,530 721,557 721,600 L 721,841 C 721,888 696,916 651,904 L 416,844 C 380,835 361,809 361,770 Z" fill="url(#light)"/>
+<path d="M 361,527 C 361,482 393,451 432,462 L 657,520 C 696,530 721,557 721,600 L 721,841 C 721,888 696,916 651,904 L 416,844 C 380,835 361,809 361,770 Z" fill="url(#shade)"/>
+<path d="M 361,527 C 361,482 393,451 432,462 L 657,520 C 696,530 721,557 721,600 L 721,841 C 721,888 696,916 651,904 L 416,844 C 380,835 361,809 361,770 Z" fill="none" stroke="url(#rim)" stroke-width="4.2"/>
+</svg>

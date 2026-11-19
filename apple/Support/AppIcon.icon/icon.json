@@ -1,0 +1,172 @@
+{
+  "fill-specializations": [
+    {
+      "value": {
+        "linear-gradient": [
+          "srgb:0.96078,0.96078,0.98039,1.00000",
+          "srgb:0.90196,0.90980,0.94510,1.00000"
+        ],
+        "orientation": {
+          "start": {
+            "x": 0.15,
+            "y": 0
+          },
+          "stop": {
+            "x": 0.75,
+            "y": 1
+          }
+        }
+      }
+    },
+    {
+      "appearance": "dark",
+      "value": {
+        "linear-gradient": [
+          "srgb:0.20392,0.21176,0.26667,1.00000",
+          "srgb:0.10980,0.11765,0.16863,1.00000"
+        ],
+        "orientation": {
+          "start": {
+            "x": 0.15,
+            "y": 0
+          },
+          "stop": {
+            "x": 0.75,
+            "y": 1
+          }
+        }
+      }
+    }
+  ],
+  "groups": [
+    {
+      "layers": [
+        {
+          "glass": false,
+          "image-name": "Code Brackets.svg",
+          "name": "Code Brackets",
+          "fill-specializations": [
+            {
+              "appearance": "tinted",
+              "value": {
+                "solid": "srgb:0.31373,0.31373,0.35294,1.00000"
+              }
+            }
+          ]
+        },
+        {
+          "glass": true,
+          "image-name": "Frosted Card.svg",
+          "name": "Frosted Card",
+          "fill-specializations": [
+            {
+              "appearance": "tinted",
+              "value": {
+                "solid": "srgb:0.90196,0.90196,0.92157,1.00000"
+              }
+            }
+          ]
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.28
+      },
+      "specular": true,
+      "name": "Frosted Card",
+      "translucency": {
+        "enabled": false,
+        "value": 1
+      }
+    },
+    {
+      "layers": [
+        {
+          "glass": true,
+          "image-name": "Violet Card.svg",
+          "name": "Violet Card",
+          "fill-specializations": [
+            {
+              "appearance": "tinted",
+              "value": {
+                "solid": "srgb:0.71765,0.71765,0.76078,1.00000"
+              }
+            }
+          ]
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.24
+      },
+      "specular": true,
+      "name": "Violet Card",
+      "translucency": {
+        "enabled": false,
+        "value": 1
+      }
+    },
+    {
+      "layers": [
+        {
+          "glass": true,
+          "image-name": "Coral Card.svg",
+          "name": "Coral Card",
+          "fill-specializations": [
+            {
+              "appearance": "tinted",
+              "value": {
+                "solid": "srgb:0.57255,0.57255,0.61961,1.00000"
+              }
+            }
+          ]
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.25
+      },
+      "specular": true,
+      "name": "Coral Card",
+      "translucency": {
+        "enabled": false,
+        "value": 1
+      }
+    },
+    {
+      "layers": [
+        {
+          "glass": false,
+          "image-name": "Ambient Light.svg",
+          "name": "Ambient Light"
+        }
+      ],
+      "shadow": {
+        "kind": "none",
+        "opacity": 0
+      },
+      "specular": false,
+      "name": "Ambient Light",
+      "translucency": {
+        "enabled": false,
+        "value": 1
+      },
+      "opacity-specializations": [
+        {
+          "value": 1
+        },
+        {
+          "appearance": "dark",
+          "value": 0.26
+        },
+        {
+          "appearance": "tinted",
+          "value": 0
+        }
+      ]
+    }
+  ],
+  "supported-platforms": {
+    "squares": "shared"
+  }
+}
