@@ -12,8 +12,8 @@ typedef struct {
     size_t len;
 } PeekImage;
 
-/// Exactly one of `html` and `error` is non-null, except at the end of a
-/// stream (both NULL). Free with peek_free_result().
+/// A part of a stream: exactly one of `html` and `error` is non-null, except
+/// at the end (both NULL). Free with peek_free_result().
 typedef struct {
     char *_Nullable html;
     char *_Nullable error;
@@ -21,20 +21,7 @@ typedef struct {
     size_t image_count;
 } PeekRenderResult;
 
-/// Render a file (notebook, Markdown, code or other text) to an HTML document.
-/// `name`: the file name; it picks the renderer and is the title.
-/// `asset_base`: URL of the web assets folder with trailing slash, or NULL.
-/// `image_base`: URL that output images are served under, with trailing
-///   slash. Non-NULL: images come back in `images` and the HTML links them.
-///   NULL: images are embedded as data: URIs.
-/// `remote_images`: let https images load (off for Quick Look).
-PeekRenderResult peek_render_file(const uint8_t *_Nullable bytes, size_t len,
-                                  const char *_Nullable name,
-                                  const char *_Nullable asset_base,
-                                  const char *_Nullable image_base,
-                                  bool remote_images);
-
-/// Free everything in a result from peek_render_file().
+/// Free everything in a result from peek_stream_next().
 void peek_free_result(PeekRenderResult result);
 
 /// JSON source lines and colours for a thumbnail, or NULL if unavailable.
@@ -55,15 +42,20 @@ typedef struct {
     char *_Nullable error;
 } PeekStreamStart;
 
-/// Start rendering a file in parts; arguments as for peek_render_file().
+/// Start rendering a file (notebook, Markdown, code or other text) in parts.
 /// The bytes are copied. Errors (not a notebook, binary) come here.
+/// `name`: the file name; it picks the renderer and is the title.
+/// `asset_base`: URL of the web assets folder with trailing slash, or NULL.
+/// `image_base`: URL that output images are served under, with trailing
+///   slash. Non-NULL: images come back in `images` and the HTML links them.
+///   NULL: images are embedded as data: URIs.
+/// Web images show their alt text.
 /// `token` (letters, digits, `-`) names the document in the page's messages
 /// "parsed:<token>" and "shown:<token>".
 PeekStreamStart peek_stream_new(const uint8_t *_Nullable bytes, size_t len,
                                 const char *_Nullable name,
                                 const char *_Nullable asset_base,
                                 const char *_Nullable image_base,
-                                bool remote_images,
                                 const char *_Nullable token);
 
 /// The next part and the images it links; both `html` and `error` are NULL

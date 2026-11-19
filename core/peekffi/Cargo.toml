@@ -2,6 +2,7 @@
 name = "peekffi"
 version = "0.1.0"
 edition = "2024"
+license = "MIT"
 
 [dependencies]
 nbhtml = { version = "0.1.0", path = "../nbhtml" }

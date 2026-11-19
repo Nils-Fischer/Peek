@@ -10,7 +10,7 @@ options:
 
 settings:
   base:
-    SWIFT_VERSION: "5.0"
+    SWIFT_VERSION: "6.0"
     MARKETING_VERSION: "0.1.0"
     CURRENT_PROJECT_VERSION: "1"
     DEVELOPMENT_TEAM: FLB2995A8X
@@ -24,7 +24,7 @@ packages:
 # Shared Info.plist content -------------------------------------------------
 # Imported types give extensions that macOS does not know a type, so that
 # Quick Look can send them to Peek. Another app's declaration wins over these.
-x-ipynb-type: &ipynbType
+x-imported-types: &importedTypes
   UTImportedTypeDeclarations:
     - UTTypeIdentifier: org.jupyter.ipynb
       UTTypeDescription: Jupyter Notebook
@@ -47,18 +47,10 @@ x-ipynb-type: &ipynbType
       UTTypeConformsTo: [net.daringfireball.markdown]
       UTTypeTagSpecification:
         public.filename-extension: [rmd, qmd, mdx, mdown, mkd]
-  CFBundleDocumentTypes:
-    - CFBundleTypeName: Jupyter Notebook
-      CFBundleTypeRole: Viewer
-      LSHandlerRank: Alternate
-      LSItemContentTypes: [org.jupyter.ipynb]
-    - CFBundleTypeName: Text
-      CFBundleTypeRole: Viewer
-      LSHandlerRank: Alternate
-      LSItemContentTypes: [public.text]
 
+# System Settings lists each extension by its display name.
 x-preview-extension: &previewExtension
-  CFBundleDisplayName: Peek
+  CFBundleDisplayName: Peek Preview
   NSExtension:
     NSExtensionPointIdentifier: com.apple.quicklook.preview
     NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).PreviewViewController
@@ -82,7 +74,7 @@ x-preview-extension: &previewExtension
       QLSupportsSearchableItems: false
 
 x-thumbnail-extension: &thumbnailExtension
-  CFBundleDisplayName: Peek
+  CFBundleDisplayName: Peek Thumbnail
   NSExtension:
     NSExtensionPointIdentifier: com.apple.quicklook.thumbnail
     NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).ThumbnailProvider
@@ -105,7 +97,6 @@ targets:
     dependencies:
       - target: PeekPreview
       - target: PeekThumbnail
-      - package: PeekKit
     settings:
       base:
         <<: *macSigning
@@ -114,17 +105,14 @@ targets:
     info:
       path: Support/Peek-macOS.plist
       properties:
-        <<: *ipynbType
+        <<: *importedTypes
         CFBundleDisplayName: Peek
+        # No Dock icon and no menu bar: the app only shows its setup window.
+        LSUIElement: true
     entitlements:
       path: Support/Peek-macOS.entitlements
       properties:
         com.apple.security.app-sandbox: true
-        com.apple.security.files.user-selected.read-only: true
-        # Remember folders the user allowed, for images next to a notebook.
-        com.apple.security.files.bookmarks.app-scope: true
-        # Web images in notebooks (the app only; Quick Look blocks them).
-        com.apple.security.network.client: true
 
   PeekPreview:
     type: app-extension
@@ -172,7 +160,6 @@ targets:
     dependencies:
       - target: PeekPreview-iOS
       - target: PeekThumbnail-iOS
-      - package: PeekKit
     settings:
       base:
         PRODUCT_NAME: Peek
@@ -183,13 +170,9 @@ targets:
     info:
       path: Support/Peek-iOS.plist
       properties:
-        <<: *ipynbType
+        <<: *importedTypes
         CFBundleDisplayName: Peek
         UILaunchScreen: {}
-        LSSupportsOpeningDocumentsInPlace: true
-        UISupportsDocumentBrowser: true
-        UIApplicationSceneManifest:
-          UIApplicationSupportsMultipleScenes: true
 
   PeekPreview-iOS:
     type: app-extension

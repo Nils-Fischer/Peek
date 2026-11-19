@@ -8,9 +8,6 @@ Effort: **S** = hours, **M** = a day or two, **L** = more.
 
 ## Not yet verified
 
-- [ ] **"Allow Access…" in the real sandboxed app.** The folder picker, the security-scoped
-  bookmark, and reopening a notebook later are untested. Only the headless harness has run.
-  Needs a person.
 - [ ] **iOS.** The preview and thumbnail extensions build. Check both in Files on a device.
 - [ ] **Re-review of the last fixes.** Fable reviewed the last four feature commits (`1f6b195` to
   `12a08c3`). The fixes after that review (`4b75402`, `964f2c9`) are not re-reviewed.
@@ -24,14 +21,23 @@ Effort: **S** = hours, **M** = a day or two, **L** = more.
   thumbnail for `.ipynb`, even with an explicit notebook type. Check Finder and iOS Files.
 - [x] **nbformat 3** (`8c3aa84`). Peek reads the first worksheet. The test set includes
   `legacy.ipynb`.
-- [ ] **The app.** <a id="the-app"></a>The Peek app is partly broken and out of scope for now.
-- [ ] **Links to other notebooks (S).** Links such as `other.ipynb` are cancelled. The app could
-  open them in a new window. Deferred to [The app](#the-app).
+- [x] **Setup app.** The app opens no files. On macOS it is an agent (`LSUIElement`: no Dock
+  icon, no menu bar) with one setup window, and it quits when that closes. It does not run at
+  login: Quick Look starts the extensions itself. The window shows whether both extensions are
+  on, warns about other registered copies and about App Translocation, and opens the Quick Look
+  sheet in System Settings with a hint at the bottom of that window (as Hex does). iOS shows one
+  screen. Swift 6 language mode.
+- [ ] **Extension state in the sandbox.** `pluginkit -m` is refused in the sandbox
+  (`unauthorized discovery flag (PKDiscoverAll)`), so the sandboxed app shows "Check that Peek
+  is on", and the hint stays until System Settings closes. Without the app's sandbox (possible
+  with Developer ID, not on the Mac App Store) the state shows and the hint closes by itself.
+  Depends on the distribution channel.
+- [ ] **App icon.** No asset catalog yet; the setup window and the hint show a blank icon.
+- [ ] **Links to other notebooks.** Links such as `other.ipynb` are cancelled.
 - [x] **Web links in iOS Quick Look** (`0d29180`). Not possible with a supported public API.
   [Apple lists Today and iMessage for URL opening](https://developer.apple.com/documentation/foundation/nsextensioncontext/open(_:completionhandler:)).
   [The Quick Look preview extension API](https://developer.apple.com/documentation/quicklook)
   has no URL opener.
-- [ ] **Web links in the iOS app.** Deferred to [The app](#the-app).
 
 ## More formats
 
@@ -43,10 +49,10 @@ pipeline, KaTeX, the web view). What is missing is a way in for each format.
 
 - [x] **One entry point in the core.** `render_file(name, bytes, options)` picks notebook,
   Markdown (also `.Rmd`, `.qmd`, `.mdx`) or text from the file name; text gets its grammar from
-  the extension, the whole name (`Makefile`) or the first line (`#!`). FFI: `peek_render_file`.
+  the extension, the whole name (`Makefile`) or the first line (`#!`). FFI: `peek_stream_new` and `peek_stream_next`.
 - [x] **Content types.** About 40 types in `QLSupportedContentTypes`, plus imported types
   `app.peek.source-code` (70 extensions) and `app.peek.markdown` for extensions that macOS has
-  no type for. The app opens `public.text`. List every new type **exactly**: a parent type such
+  no type for. List every new type **exactly**: a parent type such
   as `public.source-code` loses to the system (see below). Traps: `.R` is
   `com.apple.rez-source`, `.ts` is `public.mpeg-2-transport-stream`.
 - [x] **Precedence over the system previews (checked 2026-11-12, macOS 27.2, `qlmanage -p`).**
@@ -54,7 +60,7 @@ pipeline, KaTeX, the web view). What is missing is a way in for each format.
     Python, Swift, shell, Makefile, and imported types (`.rs`, `.go`).
   - The system wins for types Peek covers only through a parent type (`public.source-code`).
   - The system always wins for `public.plain-text` (`.txt`, `LICENSE`), CSV and HTML, even when
-    listed exactly. CSV tables in Quick Look are not possible; the app can still show them.
+    listed exactly. CSV tables in Quick Look are not possible.
   - Markdown: another installed extension (Obsidian here) won over Peek. Between third-party
     extensions the user picks in System Settings. Not tested further.
   - Not yet checked in Finder (space bar), only with `qlmanage`.
@@ -63,8 +69,6 @@ pipeline, KaTeX, the web view). What is missing is a way in for each format.
   other typed files stay with the system. For a binary file Peek returns an error, and Quick
   Look shows its own file card. `Makefile` is `public.make-source`. `LICENSE` and `README` are
   `public.plain-text`, which the system keeps.
-- [ ] **Files without an extension (app).** The app opens only `public.text`, so it cannot open
-  `Dockerfile` or `.gitignore`. Deferred to [The app](#the-app).
 - [x] **Text decoding.** UTF-8 with or without a byte order mark, UTF-16 with a byte order mark,
   else Latin-1. A NUL byte in the first 8 KB means binary. Not handled: UTF-16 without a byte
   order mark (counts as binary), other legacy encodings.
@@ -113,7 +117,7 @@ pipeline, KaTeX, the web view). What is missing is a way in for each format.
   renders at once; Quick Look shows it as soon as it is painted; the rest is highlighted in
   waves and streams into the same page request through the `peek://` scheme handler. Colours
   are the same as one serial pass (parse state carried over; guesses checked). Notebooks stream
-  cells in waves. The app uses the same path. Measured with `scripts/timing` (`2bb4fd4`).
+  cells in waves. Measured with `scripts/timing` (`2bb4fd4`).
   Fixes: first block ends at a top-level line (`45d234c`); feed on GCD (`5bbcef8`).
   End to end, median of 2, on a loaded Mac (load average 11–18), 2026-11-15:
 
@@ -174,8 +178,8 @@ pipeline, KaTeX, the web view). What is missing is a way in for each format.
 - [x] **`.ts` files** (`bbf87ef`). Peek claims the MPEG-TS type and highlights TypeScript
   source. `qlmanage -p` started Peek for both a TypeScript file and an MPEG-TS clip.
   Peek returned a binary-file error for the clip. Real `.ts` videos show the file card.
-- [x] **Markdown.** GitHub-flavoured tables and task lists, math, highlighted code blocks,
-  relative images in the app. Another Markdown extension may win in Quick Look (see above).
+- [x] **Markdown.** GitHub-flavoured tables and task lists, math and highlighted code blocks.
+  Another Markdown extension may win in Quick Look (see above).
 - [x] **Markdown front matter.** YAML (`---`) and TOML (`+++`) front matter shows as a
   highlighted block (`64f5298`). MDX `import`/`export` lines still show as paragraphs.
 - [x] **Config and data text.** JSON, YAML, TOML, INI, `.env`, XML as highlighted text.
@@ -257,7 +261,7 @@ pipeline, KaTeX, the web view). What is missing is a way in for each format.
 | Commit | What |
 |---|---|
 | `2f82c9d` | Faster rendering: flat highlight spans, parallel cells, WebKit started during the render, KaTeX only with math, `content-visibility` |
-| `b47fc66` | bat's syntax set (220 languages), images in the app, locked-down web view |
+| `b47fc66` | bat's syntax set (220 languages), locked-down web view |
 | `1f6b195` | IPython magics and shell lines |
 | `20132b8` | GIF and WebP; stand-ins for outputs that need JavaScript |
 | `7fbf6f4` | Own notebook model: retina image sizes, Markdown attachments |

@@ -22,7 +22,7 @@ enum PeekWeb {
 
 /// A WKWebView that shows one rendered document. The document and the bundled
 /// web assets are served from memory through the `peek://` scheme, so it
-/// works the same in the app and in sandboxed Quick Look extensions.
+/// works in the sandboxed Quick Look extensions.
 ///
 /// The document comes in parts (`RenderedDocument`): the answer to the page
 /// request starts with the first part, and each later part is added to the
@@ -71,15 +71,6 @@ public final class PeekWebController: NSObject {
         }
     }
 
-    /// Folder that relative image links in the notebook (such as
-    /// `figs/plot.png`) resolve against. `nil`: they show a placeholder. Only
-    /// images are served from it. The caller must hold access to it (a
-    /// security-scoped URL in a sandbox). Set it before `load(_:)`.
-    public var resourceFolder: URL? {
-        get { handler.resourceFolder }
-        set { handler.resourceFolder = newValue.map(SchemeHandler.canonical) }
-    }
-
     /// Navigations this controller started and that the policy lets through.
     private var ownLoads = 0
 
@@ -87,13 +78,6 @@ public final class PeekWebController: NSObject {
     private func loadDocument() -> WKNavigation? {
         ownLoads += 1
         return webView.load(URLRequest(url: PeekWeb.documentURL))
-    }
-
-    /// Called when the page asks for a file next to the notebook that
-    /// `resourceFolder` cannot give.
-    public var onMissingResource: (() -> Void)? {
-        get { handler.onMissing }
-        set { handler.onMissing = newValue }
     }
 
     /// Start the page load before the document exists. WebKit then starts its
@@ -267,8 +251,6 @@ extension PeekWebController: WKNavigationDelegate {
 
 @MainActor
 private final class SchemeHandler: NSObject, WKURLSchemeHandler {
-    var resourceFolder: URL?
-    var onMissing: (() -> Void)?
     /// Output images of the parts so far.
     private var images: [String: RenderedDocument.Image] = [:]
     /// Document requests that came before any document (`prepare()`).
@@ -377,30 +359,15 @@ private final class SchemeHandler: NSObject, WKURLSchemeHandler {
             } else {
                 task.didFailWithError(URLError(.fileDoesNotExist))
             }
-        } else if let data = besideNotebook(path) {
-            respond(task, url: url, data: data, mime: mime(path))
         } else {
-            onMissing?()
+            // Quick Look reads only the file itself: images beside it show
+            // a placeholder.
             if Self.isImage(path), let placeholder = asset("missing-image.svg") {
                 respond(task, url: url, data: placeholder, mime: "image/svg+xml")
             } else {
                 task.didFailWithError(URLError(.fileDoesNotExist))
             }
         }
-    }
-
-    /// An image under `resourceFolder`, never outside it (symlinks resolved).
-    /// Read on the main thread: notebook images are small, and the page
-    /// waits for them anyway.
-    private func besideNotebook(_ path: String) -> Data? {
-        guard let folder = resourceFolder, Self.isImage(path) else { return nil }
-        let file = Self.canonical(folder.appendingPathComponent(String(path.dropFirst())))
-        guard file.path.hasPrefix(folder.path + "/") else { return nil }
-        return try? Data(contentsOf: file, options: .mappedIfSafe)
-    }
-
-    nonisolated static func canonical(_ url: URL) -> URL {
-        url.standardizedFileURL.resolvingSymlinksInPath()
     }
 
     private static func isImage(_ path: String) -> Bool {

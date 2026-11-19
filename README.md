@@ -9,9 +9,10 @@ other text in about 220 languages.
 |---|---|
 | `core/nbhtml` | Rust: a file (`.ipynb`, Markdown, code, other text) → one HTML document; `render_file` picks the renderer from the file name. Parsing modelled on [nbv](https://github.com/phd1000x-ux/nbv); markdown via pulldown-cmark, code via syntect, math left for KaTeX. |
 | `core/peekffi` | C interface (`include/peek_core.h`) built as a static library for Swift. |
-| `apple/PeekKit` | Swift package: FFI wrapper, `PeekWebController` (WKWebView + `peek://` scheme), `NotebookView`, web assets (KaTeX 0.16.22, `peek.js`, served at `peek://local/_peek/`). |
-| `apple/Peek` | SwiftUI app (macOS + iOS): opens notebooks and text files; macOS shows a setup window. |
+| `apple/PeekKit` | Swift package: FFI wrapper, `PeekWebController` (WKWebView + `peek://` scheme), web assets (KaTeX 0.16.22, `peek.js`, served at `peek://local/_peek/`). |
+| `apple/Peek` | Setup app (macOS + iOS). It opens no files. On macOS it has no Dock icon or menu bar, shows one setup window and quits when that closes. |
 | `apple/PeekPreview` | Quick Look preview extension (macOS + iOS, same source). |
+| `apple/PeekThumbnail` | Quick Look thumbnail extension (macOS + iOS, same source). |
 | `apple/project.yml` | XcodeGen spec. `Peek.xcodeproj` is generated and not committed. |
 | `scripts/build-core.sh` | Builds `apple/PeekKit/PeekCoreFFI.xcframework` from `core/`. |
 | `scripts/make_sample.py` | Builds and runs the test notebook (`core/nbhtml/tests/fixtures/sample.ipynb`). |
@@ -25,13 +26,20 @@ other text in about 220 languages.
 cd apple && xcodegen && open Peek.xcodeproj
 ```
 
-Run the `Peek` scheme once; macOS then registers the extension. Select a `.ipynb`, Markdown or code file in Finder and press Space.
+Run the `Peek` scheme once; macOS then registers the extensions. Select a `.ipynb`, Markdown or code file in Finder and press Space.
+Build into `build/DerivedData` only (`-derivedDataPath build/DerivedData`): with two registered
+copies of Peek, Quick Look uses neither. The setup window warns about other copies.
+
+The app does not need to run, also not at login: Quick Look starts the extensions when it needs
+them. The setup window shows whether they are on. If one is off, it opens the Quick Look sheet in
+System Settings (General › Login Items & Extensions) and shows a hint at the bottom of that
+window. In the sandbox, `pluginkit` cannot read the switches (`unauthorized discovery flag`);
+then the window asks the user to check them.
 
 File types: Quick Look gives a file to Peek only for types that `QLSupportedContentTypes` in
 `apple/project.yml` lists exactly; for a parent type the system's own preview wins. Extensions
 that macOS has no type for are declared there as `app.peek.source-code` and `app.peek.markdown`.
 Plain text, CSV and HTML always stay with the system.
-If no preview shows: System Settings › General › Login Items & Extensions › Quick Look › Peek.
 
 Bundle IDs (`app.peek.Peek`, `app.peek.Peek.Preview`) are placeholders; change them in `project.yml`
 before signing for a device or distributing.
@@ -83,6 +91,9 @@ The web view may only show the rendered document: other navigations (links to lo
 `<meta http-equiv="refresh">`) are cancelled; clicked web and mail links open in the default app.
 
 Images: Quick Look makes no network requests and reads only the notebook, so web images show
-their alt text and images next to the notebook show a placeholder. The app loads `https:` images,
-and images in the notebook's folder after the user allows access to it once (a security-scoped
-bookmark). Only image files are served from that folder, and never from outside it.
+their alt text and images next to the notebook show a placeholder.
+
+## License
+
+MIT, see [LICENSE](LICENSE). Bundled third-party code keeps its own license (KaTeX: MIT,
+`apple/PeekKit/Sources/PeekKit/Web/katex/LICENSE`).

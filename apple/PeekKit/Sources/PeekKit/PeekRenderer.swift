@@ -1,11 +1,5 @@
 import Foundation
 import PeekCoreFFI
-import UniformTypeIdentifiers
-
-extension UTType {
-    /// Declared by the Peek app (UTImportedTypeDeclarations).
-    public static let ipynb = UTType(importedAs: "org.jupyter.ipynb", conformingTo: .json)
-}
 
 /// A rendered file, in parts: the first part (the document's head and its
 /// first screen) is done; `next()` renders the others, in order. Joined, the
@@ -80,14 +74,14 @@ public enum PeekRenderer {
     /// rendered. `name`, the file name, picks the renderer (notebook,
     /// Markdown, code or text) and is the title. Notebook output images come
     /// apart as bytes: WebKit loads them about twice as fast as base64 in
-    /// the HTML. Thread-safe and CPU-bound: call it off the main actor.
-    /// `remoteImages`: let https images load. Keep it off in Quick Look.
-    public static func render(_ data: Data, name: String?, remoteImages: Bool = false) throws -> RenderedDocument {
+    /// the HTML. Web images show their alt text. Thread-safe and CPU-bound:
+    /// call it off the main actor.
+    public static func render(_ data: Data, name: String?) throws -> RenderedDocument {
         let token = UUID().uuidString
         let start = data.withUnsafeBytes { raw in
             peek_stream_new(
                 raw.bindMemory(to: UInt8.self).baseAddress, raw.count, name, PeekWeb.assetBase, PeekWeb.imageBase,
-                remoteImages, token)
+                token)
         }
         if let error = start.error {
             defer { peek_free_string(error) }
@@ -97,21 +91,5 @@ public enum PeekRenderer {
             throw Failure(message: "The renderer returned no output.")
         }
         return try RenderedDocument(stream: stream, token: token)
-    }
-
-    /// One self-contained HTML document, images embedded, all at once.
-    public static func notebookHTML(_ data: Data, name: String?, remoteImages: Bool = false) throws -> String {
-        let result = data.withUnsafeBytes { raw in
-            peek_render_file(
-                raw.bindMemory(to: UInt8.self).baseAddress, raw.count, name, PeekWeb.assetBase, nil, remoteImages)
-        }
-        defer { peek_free_result(result) }
-        if let error = result.error {
-            throw Failure(message: String(cString: error))
-        }
-        guard let html = result.html else {
-            throw Failure(message: "The renderer returned no output.")
-        }
-        return String(cString: html)
     }
 }

@@ -15,40 +15,14 @@ pub struct PeekImage {
     pub len: usize,
 }
 
-/// Exactly one of `html` and `error` is non-null, except at the end of a
-/// stream. Free with [`peek_free_result`].
+/// A part of a stream: exactly one of `html` and `error` is non-null, except
+/// at the end. Free with [`peek_free_result`].
 #[repr(C)]
 pub struct PeekRenderResult {
     pub html: *mut c_char,
     pub error: *mut c_char,
     pub images: *mut PeekImage,
     pub image_count: usize,
-}
-
-/// Render a file (`bytes`, `len` bytes, named `name`) to an HTML document.
-///
-/// # Safety
-/// `bytes` must point to `len` readable bytes. `name`, `asset_base` and
-/// `image_base` must be null or valid NUL-terminated UTF-8 strings.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn peek_render_file(
-    bytes: *const u8,
-    len: usize,
-    name: *const c_char,
-    asset_base: *const c_char,
-    image_base: *const c_char,
-    remote_images: bool,
-) -> PeekRenderResult {
-    let outcome = catch_unwind(AssertUnwindSafe(|| {
-        // SAFETY: the caller's guarantees.
-        let (name, bytes, opts) = unsafe { args(bytes, len, name, asset_base, image_base, remote_images) };
-        nbhtml::render_file(&name, bytes, &opts).map_err(|e| e.to_string())
-    }));
-    match outcome {
-        Ok(Ok(rendered)) => result(rendered.html, rendered.images),
-        Ok(Err(msg)) => failure(msg),
-        Err(_) => failure("internal error while rendering".into()),
-    }
 }
 
 /// Source lines and colours for a thumbnail. Returns null if there is no
@@ -72,14 +46,13 @@ pub unsafe extern "C" fn peek_thumbnail_json(bytes: *const u8, len: usize, name:
 }
 
 /// # Safety
-/// As for [`peek_render_file`]; the slice lives as long as `bytes`.
+/// As for [`peek_stream_new`]; the slice lives as long as `bytes`.
 unsafe fn args<'a>(
     bytes: *const u8,
     len: usize,
     name: *const c_char,
     asset_base: *const c_char,
     image_base: *const c_char,
-    remote_images: bool,
 ) -> (String, &'a [u8], nbhtml::Options) {
     let bytes = if bytes.is_null() {
         &[][..]
@@ -94,7 +67,7 @@ unsafe fn args<'a>(
         asset_base: unsafe { opt_string(asset_base) },
         image_base: unsafe { opt_string(image_base) },
         title: None,
-        remote_images,
+        remote_images: false,
         notify: None,
     };
     (name, bytes, opts)
@@ -131,12 +104,15 @@ pub struct PeekStreamStart {
     pub error: *mut c_char,
 }
 
-/// Start rendering a file in parts. Parse errors come here; the work for
-/// each part is done by [`peek_stream_next`]. The bytes are copied.
-/// `token` names the document in the page's messages (`Options::notify`).
+/// Start rendering a file (`bytes`, `len` bytes, named `name`) in parts.
+/// Parse errors come here; the work for each part is done by
+/// [`peek_stream_next`]. The bytes are copied. `token` names the document in
+/// the page's messages (`Options::notify`).
 ///
 /// # Safety
-/// As for [`peek_render_file`]; `token` must be null or a valid C string.
+/// `bytes` must point to `len` readable bytes. `name`, `asset_base`,
+/// `image_base` and `token` must be null or valid NUL-terminated UTF-8
+/// strings.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn peek_stream_new(
     bytes: *const u8,
@@ -144,12 +120,11 @@ pub unsafe extern "C" fn peek_stream_new(
     name: *const c_char,
     asset_base: *const c_char,
     image_base: *const c_char,
-    remote_images: bool,
     token: *const c_char,
 ) -> PeekStreamStart {
     let outcome = catch_unwind(AssertUnwindSafe(|| {
-        // SAFETY: the caller's guarantees, as for `peek_render_file`.
-        let (name, bytes, opts) = unsafe { args(bytes, len, name, asset_base, image_base, remote_images) };
+        // SAFETY: the caller's guarantees.
+        let (name, bytes, opts) = unsafe { args(bytes, len, name, asset_base, image_base) };
         // SAFETY: caller guarantees null or a valid C string.
         let opts = nbhtml::Options { notify: Some(unsafe { opt_string(token) }.unwrap_or_default()), ..opts };
         nbhtml::render_stream(&name, bytes, &opts).map_err(|e| e.to_string())
@@ -201,7 +176,7 @@ pub unsafe extern "C" fn peek_free_string(s: *mut c_char) {
     unsafe { free_string(s) }
 }
 
-/// Free everything in a result from [`peek_render_file`].
+/// Free everything in a result from [`peek_stream_next`].
 ///
 /// # Safety
 /// `result` must come from this library and be freed only once.

@@ -1,41 +1,39 @@
-import PeekKit
 import SwiftUI
-import UniformTypeIdentifiers
 
+/// Peek's work is done by its Quick Look extensions, which the system starts
+/// when it needs them. The app only shows how to turn them on: on macOS it
+/// has no Dock icon and no menu bar (`LSUIElement`) and quits when its window
+/// closes.
 @main
 struct PeekApp: App {
+    #if os(macOS)
+    @NSApplicationDelegateAdaptor private var delegate: AppDelegate
+
     var body: some Scene {
-        #if os(macOS)
-        Window("Peek", id: "welcome") {
-            WelcomeView()
+        Window("Peek", id: "setup") {
+            SetupView()
         }
         .windowResizability(.contentSize)
-        #endif
-
-        DocumentGroup(viewing: NotebookDocument.self) { file in
-            NotebookView(
-                data: file.document.data, name: file.fileURL?.lastPathComponent,
-                fileURL: file.fileURL)
-                #if os(macOS)
-                .frame(minWidth: 640, minHeight: 480)
-                #endif
+        .windowStyle(.hiddenTitleBar)
+    }
+    #else
+    var body: some Scene {
+        WindowGroup {
+            SetupView()
         }
     }
+    #endif
 }
 
-struct NotebookDocument: FileDocument {
-    /// Text covers code, JSON, YAML, XML and Markdown.
-    static let readableContentTypes: [UTType] = [.ipynb, .text]
-    let data: Data
-
-    init(configuration: ReadConfiguration) throws {
-        guard let data = configuration.file.regularFileContents else {
-            throw CocoaError(.fileReadCorruptFile)
-        }
-        self.data = data
+#if os(macOS)
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        // An agent app does not come to the front by itself.
+        NSApp.activate()
     }
 
-    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
-        FileWrapper(regularFileWithContents: data)
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        true
     }
 }
+#endif
