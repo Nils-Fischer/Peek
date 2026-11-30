@@ -20,6 +20,9 @@ final class ThumbnailProvider: QLThumbnailProvider {
             let source = try JSONDecoder().decode(Thumbnail.self, from: Data(bytes: json, count: strlen(json)))
             let size = request.maximumSize
             handler(QLThumbnailReply(contextSize: size, drawing: { context in
+                // The context has pixels (size × scale) and no scale transform.
+                let scale = CGFloat(context.width) / size.width
+                context.scaleBy(x: scale, y: scale)
                 source.draw(in: context, size: size)
                 return true
             }), nil)
