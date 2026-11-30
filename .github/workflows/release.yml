@@ -1,0 +1,151 @@
+name: Release
+
+# Push a tag vX.Y.Z (equal to MARKETING_VERSION in apple/project.yml) to
+# build, notarize and publish Peek, then update the Homebrew cask.
+on:
+  push:
+    tags: ["v*"]
+
+permissions: {}
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    # Xcode 27 (macOS 27), as in ci.yml.
+    runs-on: xcode-27
+    permissions:
+      contents: write # gh release create
+    env:
+      TAP_REPO: Nils-Fischer/homebrew-tap
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      # A rerun after a failed tap update reuses the published zip: a new
+      # build would have another SHA-256.
+      - name: Look for a published release
+        id: existing
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if ! gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            echo "found=false" >>"$GITHUB_OUTPUT"
+            exit 0
+          fi
+          version=${GITHUB_REF_NAME#v}
+          zip=build/release/Peek-$version.zip
+          mkdir -p build/release
+          gh release download "$GITHUB_REF_NAME" --dir build/release \
+            --pattern "Peek-$version.zip" --pattern "Peek-$version.zip.sha256"
+          (cd build/release && shasum -a 256 -c "Peek-$version.zip.sha256")
+          {
+            echo "found=true"
+            echo "version=$version"
+            echo "sha256=$(cut -d ' ' -f 1 "$zip.sha256")"
+          } >>"$GITHUB_OUTPUT"
+
+      - name: Set up Rust and tools
+        if: steps.existing.outputs.found != 'true'
+        run: |
+          rustup update stable
+          rustup default stable
+          brew install xcodegen cargo-about
+
+      - name: Test Rust
+        if: steps.existing.outputs.found != 'true'
+        run: cargo test --locked
+
+      - name: Import the Developer ID identity
+        if: steps.existing.outputs.found != 'true'
+        env:
+          DEVELOPER_ID_P12: ${{ secrets.DEVELOPER_ID_P12 }}
+          DEVELOPER_ID_P12_PASSWORD: ${{ secrets.DEVELOPER_ID_P12_PASSWORD }}
+        run: |
+          umask 077
+          keychain="$RUNNER_TEMP/release.keychain-db"
+          keychain_password=$(openssl rand -base64 32)
+          echo "::add-mask::$keychain_password"
+          printf '%s' "$DEVELOPER_ID_P12" | base64 --decode >"$RUNNER_TEMP/devid.p12"
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 3600 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          security import "$RUNNER_TEMP/devid.p12" -k "$keychain" -f pkcs12 \
+            -P "$DEVELOPER_ID_P12_PASSWORD" -T /usr/bin/codesign -T /usr/bin/security
+          rm "$RUNNER_TEMP/devid.p12"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s \
+            -k "$keychain_password" "$keychain" >/dev/null
+          # Put the keychain first in the search list; keep the others.
+          # (macOS bash 3.2: no mapfile.)
+          others=()
+          while IFS= read -r k; do
+            k=${k//\"/}; k=${k#"${k%%[![:space:]]*}"}
+            [[ -n $k ]] && others+=("$k")
+          done < <(security list-keychains -d user)
+          security list-keychains -d user -s "$keychain" "${others[@]}"
+          security find-identity -v -p codesigning "$keychain" | grep -q "Developer ID Application: .*(FLB2995A8X)"
+          echo "KEYCHAIN=$keychain" >>"$GITHUB_ENV"
+
+      - name: Write the App Store Connect API key
+        if: steps.existing.outputs.found != 'true'
+        env:
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        run: |
+          umask 077
+          printf '%s\n' "$ASC_KEY_P8" >"$RUNNER_TEMP/AuthKey.p8"
+          echo "ASC_KEY_PATH=$RUNNER_TEMP/AuthKey.p8" >>"$GITHUB_ENV"
+
+      - name: Build, notarize and zip
+        if: steps.existing.outputs.found != 'true'
+        id: build
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          BUILD_NUMBER: ${{ github.run_number }}
+        run: ./scripts/release.sh "$GITHUB_REF_NAME"
+
+      - name: Create the GitHub release
+        if: steps.existing.outputs.found != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ steps.build.outputs.version }}
+          ZIP: ${{ steps.build.outputs.zip }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" "$ZIP" "$ZIP.sha256" \
+            --verify-tag --title "Peek $VERSION" --generate-notes
+
+      - name: Update the Homebrew cask
+        env:
+          GH_TOKEN: ${{ secrets.TAP_TOKEN }}
+          VERSION: ${{ steps.build.outputs.version || steps.existing.outputs.version }}
+          SHA256: ${{ steps.build.outputs.sha256 || steps.existing.outputs.sha256 }}
+        run: |
+          path=Casks/peek.rb
+          cask="$RUNNER_TEMP/peek.rb"
+          # Keep edits made in the tap; fall back to the template.
+          if old_sha=$(gh api "repos/$TAP_REPO/contents/$path" --jq .sha 2>/dev/null); then
+            gh api "repos/$TAP_REPO/contents/$path" -H "Accept: application/vnd.github.raw" >"$cask"
+          else
+            old_sha=""
+            cp packaging/peek.rb "$cask"
+          fi
+          sed -i '' -E \
+            -e "s/^  version \".*\"/  version \"$VERSION\"/" \
+            -e "s/^  sha256 .*/  sha256 \"$SHA256\"/" "$cask"
+          grep -q "^  version \"$VERSION\"" "$cask"
+          grep -q "^  sha256 \"$SHA256\"" "$cask"
+          args=(-X PUT "repos/$TAP_REPO/contents/$path"
+            -f message="peek $VERSION" -f content="$(base64 <"$cask" | tr -d '\n')")
+          [[ -n $old_sha ]] && args+=(-f sha="$old_sha")
+          gh api "${args[@]}" --jq .commit.html_url
+
+      - name: Remove the keychain and the API key
+        if: always()
+        run: |
+          [[ -n ${KEYCHAIN:-} ]] && security delete-keychain "$KEYCHAIN" || true
+          rm -f "$RUNNER_TEMP/AuthKey.p8" "$RUNNER_TEMP/devid.p12"

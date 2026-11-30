@@ -7,9 +7,8 @@ permissions:
 
 jobs:
   macos:
-    runs-on: macos-15
-    env:
-      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+    # Xcode 27 (macOS 27). Xcode 26 rejects PeekWebController under Swift 6.
+    runs-on: xcode-27
     steps:
       - uses: actions/checkout@v6
         with:
@@ -20,10 +19,11 @@ jobs:
           rustup default stable
       - name: Test Rust
         run: cargo test --locked
-      - name: Build the core and generate the Xcode project
+      - name: Build the core and notices, generate the Xcode project
         run: |
-          brew install xcodegen
+          brew install xcodegen cargo-about
           ./scripts/build-core.sh
+          ./scripts/notices.sh
           (cd apple && xcodegen)
       - name: Build the macOS targets
         run: |

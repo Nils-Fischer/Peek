@@ -17,9 +17,9 @@
 	<key>CFBundlePackageType</key>
 	<string>XPC!</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.0</string>
+	<string>$(MARKETING_VERSION)</string>
 	<key>CFBundleVersion</key>
-	<string>1</string>
+	<string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>NSExtension</key>
 	<dict>
 		<key>NSExtensionAttributes</key>
@@ -27,8 +27,8 @@
 			<key>QLSupportedContentTypes</key>
 			<array>
 				<string>org.jupyter.ipynb</string>
-				<string>app.peek.source-code</string>
-				<string>app.peek.markdown</string>
+				<string>com.nilsfischer.peek.source-code</string>
+				<string>com.nilsfischer.peek.markdown</string>
 				<string>net.daringfireball.markdown</string>
 				<string>public.json</string>
 				<string>public.geojson</string>

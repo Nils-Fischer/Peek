@@ -21,10 +21,11 @@ other text in about 220 languages.
 
 ## Build the apps
 
-Use Xcode 26 or later to compile the Icon Composer app icon.
+Use Xcode 27 or later.
 
 ```sh
 ./scripts/build-core.sh            # after any change under core/
+./scripts/notices.sh               # after dependency changes (needs: brew install cargo-about)
 cd apple && xcodegen && open Peek.xcodeproj
 ```
 
@@ -35,16 +36,12 @@ copies of Peek, Quick Look uses neither. The setup window warns about other copi
 The app does not need to run, also not at login: Quick Look starts the extensions when it needs
 them. The setup window shows whether they are on. If one is off, it opens the Quick Look sheet in
 System Settings (General › Login Items & Extensions) and shows a hint at the bottom of that
-window. In the sandbox, `pluginkit` cannot read the switches (`unauthorized discovery flag`);
-then the window asks the user to check them.
+window. The app has no sandbox, so that `pluginkit` can read the switches.
 
 File types: Quick Look gives a file to Peek only for types that `QLSupportedContentTypes` in
 `apple/project.yml` lists exactly; for a parent type the system's own preview wins. Extensions
-that macOS has no type for are declared there as `app.peek.source-code` and `app.peek.markdown`.
+that macOS has no type for are declared there as `com.nilsfischer.peek.source-code` and `com.nilsfischer.peek.markdown`.
 Plain text, CSV and HTML always stay with the system.
-
-Bundle IDs (`app.peek.Peek`, `app.peek.Peek.Preview`) are placeholders; change them in `project.yml`
-before signing for a device or distributing.
 
 ## Develop the core
 
@@ -85,6 +82,41 @@ Use rustup, not Homebrew's `rust` formula: the formula has no iOS standard libra
 With Homebrew's `rustup`, put its proxies on `PATH`: `export PATH="/opt/homebrew/opt/rustup/bin:$PATH"`.
 `build-core.sh` finds rustup's toolchain by itself.
 
+## Release
+
+Peek ships as a notarized Developer ID app through the tap
+[Nils-Fischer/homebrew-tap](https://github.com/Nils-Fischer/homebrew-tap):
+
+```sh
+brew trust --cask nils-fischer/tap/peek   # Homebrew 7 loads casks of other taps only when trusted
+brew install --cask nils-fischer/tap/peek
+```
+
+Or with one command, with or without Homebrew (`scripts/install.sh`; it also opens Peek once):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Nils-Fischer/Peek/main/scripts/install.sh | bash
+```
+
+To release, set `MARKETING_VERSION` in `apple/project.yml`, commit, then push the tag
+`v<version>`. `.github/workflows/release.yml` then runs `scripts/release.sh` (archive, export,
+notarize, staple, zip), makes the GitHub release with `Peek-<version>.zip`, and writes the version
+and SHA-256 to `Casks/peek.rb` in the tap. The build number is the workflow run number.
+`packaging/peek.rb` is the cask template.
+
+Secrets of the workflow: `DEVELOPER_ID_P12` (base64), `DEVELOPER_ID_P12_PASSWORD`, `ASC_KEY_ID`,
+`ASC_ISSUER_ID`, `ASC_KEY_P8` (App Store Connect API key for `notarytool`), `TAP_TOKEN`
+(fine-grained token, Contents read/write on the tap only).
+
+Local build with the Developer ID identity in the login keychain:
+
+```sh
+SKIP_NOTARIZE=1 ./scripts/release.sh            # sign and check only
+ASC_KEY_PATH=… ASC_KEY_ID=… ASC_ISSUER_ID=… ./scripts/release.sh v0.1.0
+```
+
+Outside CI the script unregisters the copies of Peek that it builds under `build/release`.
+
 ## Security
 
 Notebooks are untrusted. Each render carries a Content Security Policy with a fresh nonce, so only
@@ -98,5 +130,6 @@ it show a placeholder.
 
 ## License
 
-MIT, see [LICENSE](LICENSE). Bundled third-party code keeps its own license (KaTeX: MIT,
-`apple/PeekKit/Sources/PeekKit/Web/katex/LICENSE`).
+MIT, see [LICENSE](LICENSE). Third-party code keeps its own licence. The app lists all of it
+(Rust crates, Oniguruma, KaTeX, bat's syntax definitions) under Acknowledgements in the setup
+window; `scripts/notices.sh` makes that page.

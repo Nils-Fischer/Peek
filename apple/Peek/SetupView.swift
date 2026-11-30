@@ -50,6 +50,10 @@ struct SetupView: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer()
+                if let notices = Bundle.main.url(forResource: "Acknowledgements", withExtension: "html") {
+                    Button("Acknowledgements") { NSWorkspace.shared.open(notices) }
+                        .buttonStyle(.link)
+                }
                 Button("Done") { NSApp.terminate(nil) }
                     .keyboardShortcut(.defaultAction)
             }

@@ -17,9 +17,9 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.0</string>
+	<string>$(MARKETING_VERSION)</string>
 	<key>CFBundleVersion</key>
-	<string>1</string>
+	<string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>LSUIElement</key>
 	<true/>
 	<key>UTImportedTypeDeclarations</key>
@@ -53,7 +53,7 @@
 			<key>UTTypeDescription</key>
 			<string>Source Code</string>
 			<key>UTTypeIdentifier</key>
-			<string>app.peek.source-code</string>
+			<string>com.nilsfischer.peek.source-code</string>
 			<key>UTTypeTagSpecification</key>
 			<dict>
 				<key>public.filename-extension</key>
@@ -139,7 +139,7 @@
 			<key>UTTypeDescription</key>
 			<string>Markdown Document</string>
 			<key>UTTypeIdentifier</key>
-			<string>app.peek.markdown</string>
+			<string>com.nilsfischer.peek.markdown</string>
 			<key>UTTypeTagSpecification</key>
 			<dict>
 				<key>public.filename-extension</key>

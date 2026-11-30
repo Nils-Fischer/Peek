@@ -1,5 +1,6 @@
 # Generate with: cd apple && xcodegen
-# Needs apple/PeekKit/PeekCoreFFI.xcframework (scripts/build-core.sh).
+# Needs apple/PeekKit/PeekCoreFFI.xcframework (scripts/build-core.sh) and
+# apple/Support/Acknowledgements.html (scripts/notices.sh).
 name: Peek
 options:
   deploymentTarget:
@@ -22,6 +23,11 @@ packages:
     path: PeekKit
 
 # Shared Info.plist content -------------------------------------------------
+# The bundle versions come from the build settings (release.sh sets the build number).
+x-version: &version
+  CFBundleShortVersionString: $(MARKETING_VERSION)
+  CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+
 # Imported types give extensions that macOS does not know a type, so that
 # Quick Look can send them to Peek. Another app's declaration wins over these.
 x-imported-types: &importedTypes
@@ -32,7 +38,7 @@ x-imported-types: &importedTypes
       UTTypeTagSpecification:
         public.filename-extension: [ipynb]
         public.mime-type: [application/x-ipynb+json]
-    - UTTypeIdentifier: app.peek.source-code
+    - UTTypeIdentifier: com.nilsfischer.peek.source-code
       UTTypeDescription: Source Code
       UTTypeConformsTo: [public.source-code]
       UTTypeTagSpecification:
@@ -42,7 +48,7 @@ x-imported-types: &importedTypes
           hs, lhs, ml, mli, elm, graphql, gql, tf, hcl, nix, cmake, ps1, psm1, bat, cmd, vim, el,
           lisp, scm, rkt, asm, scss, sass, less, vue, svelte, astro, tex, sty, cls, bib, rst, typ,
           adoc, org, lock, cabal, dockerfile, containerfile]
-    - UTTypeIdentifier: app.peek.markdown
+    - UTTypeIdentifier: com.nilsfischer.peek.markdown
       UTTypeDescription: Markdown Document
       UTTypeConformsTo: [net.daringfireball.markdown]
       UTTypeTagSpecification:
@@ -50,6 +56,7 @@ x-imported-types: &importedTypes
 
 # System Settings lists each extension by its display name.
 x-preview-extension: &previewExtension
+  <<: *version
   CFBundleDisplayName: Peek Preview
   NSExtension:
     NSExtensionPointIdentifier: com.apple.quicklook.preview
@@ -59,7 +66,7 @@ x-preview-extension: &previewExtension
       # preview when Peek lists only a parent type (see GAPS.md).
       # public.data: files without an extension (Dockerfile, .gitignore).
       QLSupportedContentTypes: &previewContentTypes [
-        org.jupyter.ipynb, app.peek.source-code, app.peek.markdown,
+        org.jupyter.ipynb, com.nilsfischer.peek.source-code, com.nilsfischer.peek.markdown,
         net.daringfireball.markdown, public.json, public.geojson, public.yaml, public.toml,
         public.xml, com.apple.property-list, com.microsoft.ini, com.apple.log, public.patch-file,
         public.tab-separated-values-text, public.python-script, public.swift-source,
@@ -73,6 +80,7 @@ x-preview-extension: &previewExtension
         public.protobuf-source, public.css, public.data]
 
 x-thumbnail-extension: &thumbnailExtension
+  <<: *version
   CFBundleDisplayName: Peek Thumbnail
   NSExtension:
     NSExtensionPointIdentifier: com.apple.quicklook.thumbnail
@@ -97,25 +105,27 @@ targets:
       - path: Support/AppIcon.icon
         type: file
         buildPhase: resources
+      # Made by scripts/notices.sh; not in git.
+      - path: Support/Acknowledgements.html
+        type: file
+        buildPhase: resources
     dependencies:
       - target: PeekPreview
       - target: PeekThumbnail
     settings:
       base:
         <<: *macSigning
-        PRODUCT_BUNDLE_IDENTIFIER: app.peek.Peek
+        PRODUCT_BUNDLE_IDENTIFIER: com.nilsfischer.peek
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
     info:
       path: Support/Peek-macOS.plist
       properties:
-        <<: *importedTypes
+        <<: [*importedTypes, *version]
         CFBundleDisplayName: Peek
         # No Dock icon and no menu bar: the app only shows its setup window.
         LSUIElement: true
-    entitlements:
-      path: Support/Peek-macOS.entitlements
-      properties:
-        com.apple.security.app-sandbox: true
+    # No app sandbox: Peek ships with Developer ID, and only outside the
+    # sandbox can `pluginkit` read whether the extensions are on.
 
   PeekPreview:
     type: app-extension
@@ -126,7 +136,7 @@ targets:
     settings:
       base:
         <<: *macSigning
-        PRODUCT_BUNDLE_IDENTIFIER: app.peek.Peek.Preview
+        PRODUCT_BUNDLE_IDENTIFIER: com.nilsfischer.peek.preview
     info:
       path: Support/PeekPreview-macOS.plist
       properties: *previewExtension
@@ -147,7 +157,7 @@ targets:
     settings:
       base:
         <<: *macSigning
-        PRODUCT_BUNDLE_IDENTIFIER: app.peek.Peek.Thumbnail
+        PRODUCT_BUNDLE_IDENTIFIER: com.nilsfischer.peek.thumbnail
     info:
       path: Support/PeekThumbnail-macOS.plist
       properties: *thumbnailExtension
@@ -166,7 +176,7 @@ targets:
     settings:
       base:
         PRODUCT_NAME: Peek
-        PRODUCT_BUNDLE_IDENTIFIER: app.peek.Peek
+        PRODUCT_BUNDLE_IDENTIFIER: com.nilsfischer.peek
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         CODE_SIGN_STYLE: Automatic
         TARGETED_DEVICE_FAMILY: "1,2"
@@ -174,7 +184,7 @@ targets:
     info:
       path: Support/Peek-iOS.plist
       properties:
-        <<: *importedTypes
+        <<: [*importedTypes, *version]
         CFBundleDisplayName: Peek
         UILaunchScreen: {}
 
@@ -187,7 +197,7 @@ targets:
     settings:
       base:
         PRODUCT_NAME: PeekPreview
-        PRODUCT_BUNDLE_IDENTIFIER: app.peek.Peek.Preview
+        PRODUCT_BUNDLE_IDENTIFIER: com.nilsfischer.peek.preview
         CODE_SIGN_STYLE: Automatic
         TARGETED_DEVICE_FAMILY: "1,2"
         EXCLUDED_ARCHS[sdk=iphonesimulator*]: x86_64
@@ -205,7 +215,7 @@ targets:
     settings:
       base:
         PRODUCT_NAME: PeekThumbnail
-        PRODUCT_BUNDLE_IDENTIFIER: app.peek.Peek.Thumbnail
+        PRODUCT_BUNDLE_IDENTIFIER: com.nilsfischer.peek.thumbnail
         CODE_SIGN_STYLE: Automatic
         TARGETED_DEVICE_FAMILY: "1,2"
         EXCLUDED_ARCHS[sdk=iphonesimulator*]: x86_64

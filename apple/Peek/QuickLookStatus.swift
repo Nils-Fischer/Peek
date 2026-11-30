@@ -18,8 +18,8 @@ final class QuickLookStatus {
     /// Translocation). Quick Look does not use that copy.
     let translocated = Bundle.main.bundlePath.contains("/AppTranslocation/")
 
-    private static let bundleID = Bundle.main.bundleIdentifier ?? "app.peek.Peek"
-    private static let extensionIDs = [bundleID + ".Preview", bundleID + ".Thumbnail"]
+    private static let bundleID = Bundle.main.bundleIdentifier ?? "com.nilsfischer.peek"
+    private static let extensionIDs = [bundleID + ".preview", bundleID + ".thumbnail"]
 
     func refresh() async {
         let own = Self.canonical(Bundle.main.bundleURL)

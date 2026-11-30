@@ -17,8 +17,9 @@ Effort: **S** = hours, **M** = a day or two, **L** = more.
 
 - [x] **Quick Look thumbnails** (`4e0625a`). The macOS and iOS targets draw source
   with CoreText. The macOS thumbnail API used Peek for code and Markdown.
-- [ ] **Notebook thumbnail precedence.** On macOS 27.2.1 the system supplied a plain JSON
-  thumbnail for `.ipynb`, even with an explicit notebook type. Check Finder and iOS Files.
+- [x] **Notebook thumbnail precedence.** `qlmanage -t` uses the old generator (`Text.qlgenerator`)
+  and shows plain JSON. Finder and `QLThumbnailGenerator` show Peek's thumbnail for `.ipynb`
+  (checked 2026-11-30). Also fixed: at Retina scale the thumbnail filled only the bottom half.
 - [x] **nbformat 3** (`8c3aa84`). Peek reads the first worksheet. The test set includes
   `legacy.ipynb`.
 - [x] **Setup app.** The app opens no files. On macOS it is an agent (`LSUIElement`: no Dock
@@ -27,12 +28,12 @@ Effort: **S** = hours, **M** = a day or two, **L** = more.
   on, warns about other registered copies and about App Translocation, and opens the Quick Look
   sheet in System Settings with a hint at the bottom of that window (as Hex does). iOS shows one
   screen. Swift 6 language mode.
-- [ ] **Extension state in the sandbox.** `pluginkit -m` is refused in the sandbox
+- [x] **Extension state in the sandbox.** `pluginkit -m` is refused in the sandbox
   (`unauthorized discovery flag (PKDiscoverAll)`), so the sandboxed app shows "Check that Peek
   is on", and the hint stays until System Settings closes. Without the app's sandbox (possible
   with Developer ID, not on the Mac App Store) the state shows and the hint closes by itself.
-  Depends on the distribution channel.
-- [ ] **App icon.** No asset catalog yet; the setup window and the hint show a blank icon.
+  **Decided:** Peek ships with Developer ID through Homebrew, so the setup app has no sandbox.
+- [x] **App icon** (`060506e`). Icon Composer file `apple/Support/AppIcon.icon`.
 - [ ] **Links to other notebooks.** Links such as `other.ipynb` are cancelled.
 - [x] **Web links in iOS Quick Look** (`0d29180`). Not possible with a supported public API.
   [Apple lists Today and iMessage for URL opening](https://developer.apple.com/documentation/foundation/nsextensioncontext/open(_:completionhandler:)).
@@ -51,7 +52,7 @@ pipeline, KaTeX, the web view). What is missing is a way in for each format.
   Markdown (also `.Rmd`, `.qmd`, `.mdx`) or text from the file name; text gets its grammar from
   the extension, the whole name (`Makefile`) or the first line (`#!`). FFI: `peek_stream_new` and `peek_stream_next`.
 - [x] **Content types.** About 40 types in `QLSupportedContentTypes`, plus imported types
-  `app.peek.source-code` (70 extensions) and `app.peek.markdown` for extensions that macOS has
+  `com.nilsfischer.peek.source-code` (70 extensions) and `com.nilsfischer.peek.markdown` for extensions that macOS has
   no type for. List every new type **exactly**: a parent type such
   as `public.source-code` loses to the system (see below). Traps: `.R` is
   `com.apple.rez-source`, `.ts` is `public.mpeg-2-transport-stream`.
@@ -254,7 +255,10 @@ pipeline, KaTeX, the web view). What is missing is a way in for each format.
   live in a scratch folder. The end-to-end timing harness is in `scripts/timing`.
 - [x] **CI** (`237809d`). GitHub Actions runs the Rust tests and builds the macOS
   targets without signing. The tests and build passed locally.
-- [ ] **Bundle IDs and signing.** Still placeholders (see README).
+- [x] **Third-party notices.** `scripts/notices.sh` (cargo-about, two-face's syntax list, KaTeX,
+  Oniguruma) makes `Acknowledgements.html`; the setup window links to it.
+- [ ] **Bundle IDs and signing.** IDs are `com.nilsfischer.peek[.preview|.thumbnail]`. Signing for
+  release (Developer ID, notarization) is not set up.
 
 ## Done on this branch
 

@@ -1,0 +1,11 @@
+<h2>Rust crates</h2>
+<ul class="crates">
+{{#each licenses}}{{#each used_by}}  <li><a href="#license-{{@../index}}">{{crate.name}} {{crate.version}}</a></li>
+{{/each}}{{/each}}</ul>
+{{#each licenses}}
+<section id="license-{{@index}}">
+<h3>{{name}}</h3>
+<p class="used">{{#each used_by}}{{crate.name}} {{crate.version}}{{#unless @last}}, {{/unless}}{{/each}}</p>
+<pre>{{text}}</pre>
+</section>
+{{/each}}
