@@ -1,0 +1,472 @@
+/// The grammar pack: syntect's and bat's Sublime grammars, written by
+/// `tools/grammars.blood`. Contexts are decoded, and their regexes compiled, when
+/// the parser first enters them.
+///
+/// Pack (little-endian): "PKG5"; u32 counts of the syntaxes of the first set,
+/// contexts, patterns, regexes and byte sets, and the offset of the sets; per
+/// syntax its name, extensions, first-line regex and start context; the byte
+/// sets; the offsets of the contexts and of the regexes; the contexts; the
+/// regexes. A scope is one byte: the class letter its rule gives (0 = plain
+/// text, 255 = no rule). A regex has the set of bytes that its matches start
+/// with, and a character that they need; in its text, common pieces are one byte
+/// (`PIECES`). The file is mapped: only the parts in use take memory.
+namespace peek
+
+pub linear struct Pack {
+    priv bytes: std.ReadMap,
+    priv sets_at: u64,
+    priv contexts_at: u64,
+    priv regexes_at: u64,
+    /// Syntaxes in syntect's own set. It is asked first: its grammars for
+    /// Python, R and others are about twice as fast as bat's newer ones.
+    first_set: u64,
+    contexts: u64,
+    patterns: u64,
+    regexes: u64,
+    sets: u64,
+    /// Any regex: working memory is made from one, and grows with use.
+    any: regex.PcreMatcher,
+}
+
+/// The syntaxes start here.
+pub const HEAD: u64 = 28
+/// What the control characters of a regex's text stand for. "": themselves.
+pub const PIECES: [str; 32] = [
+    "", "(?:", ")|", "\\p{", "0-9a-fA-F]", "(?", "\\s*", "))", "\\b", "", "", "[^\\",
+    "w\\[\\]\\(\\)\\{\\}", "", "[\\x{20}-\\x{7E", "e|", "t|", "'\";,.`_\\s]", "]++", "in", "er",
+    "tion", "0-9", "|\\", "or", "}]", "", "", "", "", "", "",
+]
+/// No context.
+pub const NONE: u32 = 0xFFFFFFFF
+/// `clear` value that clears all scopes.
+pub const CLEAR_ALL: u8 = 255
+/// Kind of an entry of a context in the pack: another context. Else it is a
+/// pattern: its `Op` and, for one with references, 4.
+pub const INCLUDE: u8 = 8
+
+pub struct Context {
+    meta: Vec<u8>,
+    content: Vec<u8>,
+    /// 0: none; n + 1: the top n scopes; or CLEAR_ALL.
+    clear: u8,
+    prototype: u32,
+    backrefs: bool,
+    /// Its patterns and those of its includes, in search order.
+    flat: Vec<u32>,
+}
+
+@derive(Copy, Eq)
+pub enum Op { Stay, Pop, Push, Set }
+
+/// Where the pack has a regex, and what is known without it.
+@derive(Copy)
+pub struct Regex {
+    id: u32,
+    /// Number + 1 of the set of bytes that a match starts with. 0: anything,
+    /// or nothing.
+    set: u32,
+    /// It matches only at the start of a line.
+    anchored: bool,
+    /// A character that the rest of the line must have, or 0.
+    needs: u8,
+}
+
+pub struct Capture { group: u64, scopes: Vec<u8> }
+
+pub struct Pattern {
+    regex: Regex,
+    /// It refers to the captures of its context's start.
+    refs: bool,
+    scopes: Vec<u8>,
+    captures: Vec<Capture>,
+    op: Op,
+    targets: Vec<u32>,
+    with_prototype: u32,
+}
+
+/// Decoded contexts. A wave of blocks shares one table and each block adds
+/// what it finds missing to its own, which is merged after the wave.
+pub struct Table {
+    /// Index + 1 into `contexts` and `patterns`; 0 = not here. The pack has
+    /// fewer than 65,536 of each.
+    context_at: Vec<u16>,
+    contexts: Vec<Context>,
+    pattern_at: Vec<u16>,
+    patterns: Vec<Pattern>,
+    context_ids: Vec<u32>,
+    pattern_ids: Vec<u32>,
+    /// By the number of the regex; its version for lines of ASCII comes
+    /// after all regexes.
+    regex_at: Vec<u16>,
+    /// None: it does not compile.
+    regexes: Vec<Option<regex.PcreMatcher>>,
+    regex_ids: Vec<u32>,
+}
+
+pub fn Table.new(pack: Pack) -> Table {
+    Table {
+        context_at: Vec.filled(pack.contexts, 0), contexts: [],
+        pattern_at: Vec.filled(pack.patterns, 0), patterns: [],
+        context_ids: [], pattern_ids: [],
+        regex_at: Vec.filled(pack.regexes * 2, 0), regexes: [], regex_ids: [],
+    }
+}
+
+/// Moves what `more` has and `t` lacks into `t`.
+pub fn Table.merge(mut t: Table, move more: Table) {
+    let Table { contexts, patterns, context_ids, pattern_ids, regexes, regex_ids, .. } = more
+    let i = 0
+    for p in move patterns {
+        let id = pattern_ids[i].to_u64()
+        if t.pattern_at[id] == 0 {
+            t.patterns.push(move p)
+            t.pattern_ids.push(pattern_ids[i])
+            t.pattern_at[id] = t.patterns.len().to_u16()
+        }
+        i += 1
+    }
+    i = 0
+    for r in move regexes {
+        let id = regex_ids[i].to_u64()
+        if t.regex_at[id] == 0 {
+            t.regexes.push(move r)
+            t.regex_ids.push(regex_ids[i])
+            t.regex_at[id] = t.regexes.len().to_u16()
+        }
+        i += 1
+    }
+    i = 0
+    for c in move contexts {
+        let id = context_ids[i].to_u64()
+        if t.context_at[id] == 0 {
+            t.contexts.push(move c)
+            t.context_ids.push(context_ids[i])
+            t.context_at[id] = t.contexts.len().to_u16()
+        }
+        i += 1
+    }
+}
+
+@inline
+pub fn context(base: Table, own: Table, id: u32) -> view Context from { base, own } {
+    let at = base.context_at[id.to_u64()]
+    if at != 0 { base.contexts[at.to_u64() - 1] } else { own.contexts[own.context_at[id.to_u64()].to_u64() - 1] }
+}
+
+@inline
+pub fn pattern(base: Table, own: Table, id: u32) -> view Pattern from { base, own } {
+    let at = base.pattern_at[id.to_u64()]
+    if at != 0 { base.patterns[at.to_u64() - 1] } else { own.patterns[own.pattern_at[id.to_u64()].to_u64() - 1] }
+}
+
+/// Searches `line` from `start` with regex `id`, which it compiles if it is
+/// new. `ascii`: the line has nothing else.
+@inline
+pub fn match_regex(pack: Pack, base: Table, mut own: Table, mut scratch: regex.PcreScratch, id: u32, ascii: bool, line: [u8], start: u64) -> Option<regex.Span> {
+    let id = if ascii { id + pack.regexes.to_u32() } else { id }
+    let at = base.regex_at[id.to_u64()]
+    if at != 0 { return if base.regexes[at.to_u64() - 1] is .Some(m) { m.find_at_scratch(line, start, mut scratch) } else { .None } }
+    let i = own_regex(pack, mut own, id)
+    if own.regexes[i] is .Some(m) { m.find_at_scratch(line, start, mut scratch) } else { .None }
+}
+
+/// All groups of a match that `match_regex` found.
+pub fn captures(pack: Pack, base: Table, mut own: Table, mut scratch: regex.PcreScratch, id: u32, ascii: bool, line: [u8], start: u64) -> Option<Vec<Option<regex.Span>>> {
+    let id = if ascii { id + pack.regexes.to_u32() } else { id }
+    let at = base.regex_at[id.to_u64()]
+    if at != 0 { return if base.regexes[at.to_u64() - 1] is .Some(m) { m.captures_at_scratch(line, start, mut scratch) } else { .None } }
+    let i = own_regex(pack, mut own, id)
+    if own.regexes[i] is .Some(m) { m.captures_at_scratch(line, start, mut scratch) } else { .None }
+}
+
+priv fn own_regex(pack: Pack, mut own: Table, id: u32) -> u64 {
+    if own.regex_at[id.to_u64()] == 0 {
+        let all = pack.regexes.to_u32()
+        let found: Option<regex.PcreMatcher> = .None
+        if id >= all { if ascii_only(regex_text(pack, id - all)) is .Some(text) { found = compile(text) } }
+        if found is .None { found = compile(regex_text(pack, if id >= all { id - all } else { id })) }
+        own.regexes.push(move found)
+        own.regex_ids.push(id)
+        own.regex_at[id.to_u64()] = own.regexes.len().to_u16()
+    }
+    own.regex_at[id.to_u64()].to_u64() - 1
+}
+
+/// A regex with the same matches in ASCII text. It compiles about ten times
+/// faster, as it needs no Unicode tables. None: it has a part not known here.
+pub fn ascii_only(text: str) -> Option<str> {
+    let bytes = std.bytes.of_str(text)
+    let d = bytes.view_of()
+    let out: Vec<u8> = []
+    out.push_str("(?-u)")
+    let in_class = false
+    let i: u64 = 0
+    while i < d.len() {
+        if d[i] >= 128 { return .None }
+        if d[i] == '\\' && i + 1 < d.len() {
+            if d[i + 1] == 'P' || d[i + 1] == 'x' && i + 2 < d.len() && d[i + 2] == '{' { return .None }
+            if d[i + 1] == 'p' {
+                let end = i
+                while end < d.len() && d[end] != '}' { end += 1 }
+                let set = match std.text.from_utf8_lossy(d[std.num.min(i + 3, end)..end]) {
+                    "L" | "Alpha" | "Alphabetic" => "a-zA-Z",
+                    "Lu" => "A-Z",
+                    "Ll" => "a-z",
+                    "N" | "Nd" => "0-9",
+                    "Lt" | "Lo" | "Lm" | "Nl" | "M" | "Mn" | "Mc" => if in_class { "" } else { return .None },
+                    _ => return .None,
+                }
+                out.push_str(if in_class { set } else { "[$set]" })
+                i = end + 1
+                continue
+            }
+            out.push_bytes(d[i..i + 2])
+            i += 2
+            continue
+        }
+        if in_class && d[i..].starts_with(b"[:") {
+            // A named class ends with a bracket of its own.
+            out.push_str("[:")
+            i += 2
+            while i < d.len() && d[i] != ']' { out.push(d[i]); i += 1 }
+            out.push(']')
+            i += 1
+            continue
+        }
+        if d[i] == '[' && !in_class { in_class = true } else if d[i] == ']' { in_class = false }
+        out.push(d[i])
+        i += 1
+    }
+    .Some(std.text.from_utf8_lossy(out))
+}
+
+pub fn regex_text(pack: Pack, id: u32) -> str {
+    let d = pack.bytes.view_of()
+    let c = Cursor { at: pack.regexes_at + id.to_u64() * 4 }
+    c.at = c.u(d).to_u64() + 3
+    let n = c.h(d)
+    let text = d[c.at..c.at + n]
+    let out: Vec<u8> = []
+    let from: u64 = 0
+    for i in 0..text.len() {
+        let byte = text[i].to_u64()
+        if byte >= 32 || PIECES[byte] == "" { continue }
+        out.push_bytes(text[from..i])
+        out.push_str(PIECES[byte])
+        from = i + 1
+    }
+    out.push_bytes(text[from..text.len()])
+    std.text.from_utf8_lossy(out)
+}
+
+pub fn regex_info(pack: Pack, id: u32) -> Regex {
+    let d = pack.bytes.view_of()
+    let c = Cursor { at: pack.regexes_at + id.to_u64() * 4 }
+    c.at = c.u(d).to_u64()
+    let use = c.h(d)
+    Regex { id, set: (use >> 1).to_u32(), anchored: use & 1 == 1, needs: c.b(d) }
+}
+
+/// The first place at or after `from` with a byte of the set, or the end.
+@inline
+pub fn next_in_set(pack: Pack, set: u32, line: [u8], from: u64) -> u64 {
+    let at = pack.sets_at + set.to_u64() * 32 - 32
+    let bits = pack.bytes.view_of()[at..at + 32]
+    let i = from
+    while i < line.len() && bits[(line[i] >> 3).to_u64()] & 1u8 << (line[i] & 7) == 0 { i += 1 }
+    i
+}
+
+/// Reads the pack at one position.
+priv struct Cursor { at: u64 }
+
+priv fn Cursor.b(mut c: Cursor, d: [u8]) -> u8 { c.at += 1; d[c.at - 1] }
+priv fn Cursor.h(mut c: Cursor, d: [u8]) -> u64 {
+    let lo = c.b(d).to_u64()
+    lo | c.b(d).to_u64() << 8
+}
+priv fn Cursor.u(mut c: Cursor, d: [u8]) -> u32 {
+    let lo = c.h(d)
+    (lo | c.h(d) << 16).to_u32()
+}
+priv fn Cursor.s(mut c: Cursor, d: [u8]) -> str {
+    let n = c.h(d)
+    c.at += n
+    std.text.from_utf8_lossy(d[c.at - n..c.at])
+}
+priv fn Cursor.scopes(mut c: Cursor, d: [u8]) -> Vec<u8> {
+    let n = c.b(d).to_u64()
+    c.at += n
+    d[c.at - n..c.at].to_vec()
+}
+/// The number of a context, or NONE.
+priv fn Cursor.id(mut c: Cursor, d: [u8]) -> u32 {
+    let id = c.h(d).to_u32()
+    if id == 0xFFFF { NONE } else { id }
+}
+
+pub fn Pack.open(path: str) -> Pack needs { std.sys.Fs } fails { std.Malformed, std.sys.IoError } {
+    let bytes = std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(path))?
+    if bytes.len() < HEAD || !bytes.view_of().starts_with(b"PKG5") { unmap(move bytes); fail std.Malformed { at: 0 } }
+    let Some(any) = compile("a") else { unmap(move bytes); fail std.Malformed { at: 0 } }
+    let c = Cursor { at: 4 }
+    let first_set = c.u(bytes.view_of()).to_u64()
+    let contexts = c.u(bytes.view_of()).to_u64()
+    let patterns = c.u(bytes.view_of()).to_u64()
+    let regexes = c.u(bytes.view_of()).to_u64()
+    let sets = c.u(bytes.view_of()).to_u64()
+    let sets_at = c.u(bytes.view_of()).to_u64()
+    let contexts_at = sets_at + sets * 32
+    Pack { any: move any, bytes: move bytes, sets_at, contexts_at, regexes_at: contexts_at + contexts * 4, first_set, contexts, patterns, regexes, sets }
+}
+
+pub fn Pack.close(move pack: Pack) {
+    let Pack { bytes, .. } = pack
+    unmap(move bytes)
+}
+
+priv fn unmap(move bytes: std.ReadMap) { try { bytes.close()? } catch { _ => () } }
+
+pub fn compile(text: str) -> Option<regex.PcreMatcher> {
+    try { Option.Some(regex.compile_pcre_with(text, regex.PcreOptions { multi_line: true })?) } catch { regex.Refused { .. } => Option.None }
+}
+
+/// Makes the context `id`, and those it includes, available.
+pub fn load(pack: Pack, base: Table, mut own: Table, id: u32) {
+    if base.context_at[id.to_u64()] != 0 || own.context_at[id.to_u64()] != 0 { return }
+    let d = pack.bytes.view_of()
+    let c = Cursor { at: pack.contexts_at + id.to_u64() * 4 }
+    c.at = c.u(d).to_u64()
+    let meta = c.scopes(d)
+    let content = c.scopes(d)
+    let clear = c.b(d)
+    let prototype = c.id(d)
+    let backrefs = c.b(d) == 1
+    let next = c.u(d)
+    let flat: Vec<u32> = []
+    for _ in 0..c.h(d) {
+        let kind = c.b(d)
+        if kind == INCLUDE {
+            let other = c.id(d)
+            load(pack, base, mut own, other)
+            flat.append_copy(context(base, own, other).flat)
+            continue
+        }
+        let refs = kind & 4 != 0
+        let regex = regex_info(pack, c.h(d).to_u32())
+        let scopes = c.scopes(d)
+        let captures: Vec<Capture> = []
+        for _ in 0..c.b(d) {
+            let group = c.b(d).to_u64()
+            captures.push(Capture { group, scopes: c.scopes(d) })
+        }
+        let op = match kind & 3 { 1 => Op.Pop, 2 => Op.Push, 3 => Op.Set, _ => Op.Stay }
+        let targets: Vec<u32> = []
+        if op is .Push | .Set { for _ in 0..c.b(d) { targets.push(c.id(d)) } }
+        let with_prototype = c.id(d)
+        own.patterns.push(Pattern { regex, refs, scopes, captures, op, targets, with_prototype })
+        own.pattern_ids.push(next)
+        own.pattern_at[next.to_u64()] = own.patterns.len().to_u16()
+        flat.push(next)
+        next += 1
+    }
+    own.contexts.push(Context { meta, content, clear, prototype, backrefs, flat })
+    own.context_ids.push(id)
+    own.context_at[id.to_u64()] = own.contexts.len().to_u16()
+}
+
+/// The entry of a syntax, decoded where it stands.
+@derive(Copy)
+priv struct Entry { name: u64, name_len: u64, exts: u64, count: u64, first_line: u32, start: u32, next: u64 }
+
+priv fn entry(d: [u8], at: u64) -> Entry {
+    let c = Cursor { at }
+    let name_len = c.h(d)
+    let name = c.at
+    c.at += name_len
+    let count = c.h(d)
+    let exts = c.at
+    for _ in 0..count {
+        let n = c.h(d)
+        c.at += n
+    }
+    let first_line = c.id(d)
+    let start = c.u(d)
+    Entry { name, name_len, exts, count, first_line, start, next: c.at }
+}
+
+/// The name of a syntax that a search found, and the context it starts in.
+pub fn syntax_name(pack: Pack, at: u64) -> str {
+    let e = entry(pack.bytes.view_of(), at)
+    std.text.from_utf8_lossy(pack.bytes.view_of()[e.name..e.name + e.name_len])
+}
+pub fn syntax_start(pack: Pack, at: u64) -> u32 { entry(pack.bytes.view_of(), at).start }
+
+priv fn has_extension(d: [u8], at: u64, ext: str) -> bool {
+    let e = entry(d, at)
+    let c = Cursor { at: e.exts }
+    for _ in 0..e.count {
+        let n = c.h(d)
+        if std.bytes.eq_ignore_ascii_case(d, c.at, c.at + n, ext) { return true }
+        c.at += n
+    }
+    false
+}
+
+/// Case-insensitive search by extension. Searches give the place of an entry.
+pub fn by_extension(pack: Pack, ext: str) -> Option<u64> {
+    for at in entries(pack, [true, false]) { if has_extension(pack.bytes.view_of(), at, ext) { return .Some(at) } }
+    .None
+}
+
+pub fn by_name(pack: Pack, name: str) -> Option<u64> {
+    for at in entries(pack, [true, false]) { if syntax_name(pack, at) == name { return .Some(at) } }
+    .None
+}
+
+/// By extension, then by case-insensitive name, in each set.
+pub fn by_token(pack: Pack, token: str) -> Option<u64> {
+    for first in [true, false] {
+        let all = entries(pack, [first])
+        for at in all { if has_extension(pack.bytes.view_of(), at, token) { return .Some(at) } }
+        for at in all { if syntax_name(pack, at).eq_ignore_ascii_case(token) { return .Some(at) } }
+    }
+    .None
+}
+
+pub fn by_first_line(pack: Pack, line: str) -> Option<u64> {
+    let from: u64 = if line.starts_with("\u{feff}") { 3 } else { 0 }
+    for at in entries(pack, [true, false]) {
+        let id = entry(pack.bytes.view_of(), at).first_line
+        if id != NONE && starts_file(pack, id, std.bytes.of_str(line).view_of()[from..]) { return .Some(at) }
+    }
+    .None
+}
+
+priv fn starts_file(pack: Pack, id: u32, line: [u8]) -> bool {
+    let r = regex_info(pack, id)
+    let at = if r.set != 0 { next_in_set(pack, r.set, line, 0) } else { 0 }
+    if r.set != 0 && at == line.len() || r.anchored && at > 0 || r.needs != 0 && line.count_byte(r.needs) == 0 { return false }
+    let text = regex_text(pack, id)
+    if compile(if line.is_ascii() { ascii_only(text) ?? text } else { text }) is .Some(m) { m.is_match(line) } else { false }
+}
+
+/// The entries of the sets asked for: syntect's own (true) or the other. As
+/// in Sublime Text, the last syntax of a set comes first.
+priv fn entries(pack: Pack, sets: [bool]) -> Vec<u64> {
+    let d = pack.bytes.view_of()
+    let out: Vec<u64> = []
+    for first in sets {
+        let all: Vec<u64> = []
+        let at = HEAD
+        let i: u64 = 0
+        while at < pack.sets_at {
+            if (i < pack.first_set) == first { all.push(at) }
+            at = entry(d, at).next
+            i += 1
+        }
+        all.reverse()
+        out.append_copy(all)
+    }
+    out
+}

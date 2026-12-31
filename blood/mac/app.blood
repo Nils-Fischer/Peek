@@ -1,0 +1,614 @@
+/// The app. Its work is done by the Quick Look extensions, which macOS
+/// starts when it needs them. The app has no Dock icon and no menu bar
+/// (`LSUIElement`): it shows one window that says whether Quick Look can use
+/// Peek and what to do when it cannot, and quits when that closes.
+namespace peek.app
+
+/// The Quick Look sheet of General › Login Items & Extensions.
+priv const PANE: str = "x-apple.systempreferences:com.apple.ExtensionsPreferences?extensionPointIdentifier=com.apple.quicklook.preview"
+priv const SETTINGS: str = "com.apple.systempreferences"
+/// Widths of the window's text column and of a row's content.
+priv const COLUMN: f64 = 452.0
+priv const ROW: f64 = 424.0
+/// Between two looks at the System Settings window, in ns.
+priv const TICK: i64 = 100_000_000
+
+@derive(Copy) @repr(C) pub struct Insets { top: f64, left: f64, bottom: f64, right: f64 }
+
+pub extern service Kit {
+    @objc_class("NSApplication") fn application_class() -> objc.ObjcClass;
+    @objc_class("NSWindow") fn window_class() -> objc.ObjcClass;
+    @objc_class("NSPanel") fn panel_class() -> objc.ObjcClass;
+    @objc_class("NSStackView") fn stack_class() -> objc.ObjcClass;
+    @objc_class("NSTextField") fn label_class() -> objc.ObjcClass;
+    @objc_class("NSImageView") fn picture_class() -> objc.ObjcClass;
+    @objc_class("NSImage") fn image_class() -> objc.ObjcClass;
+    @objc_class("NSImageSymbolConfiguration") fn symbol_class() -> objc.ObjcClass;
+    @objc_class("NSButton") fn button_class() -> objc.ObjcClass;
+    @objc_class("NSBox") fn box_class() -> objc.ObjcClass;
+    @objc_class("NSVisualEffectView") fn effect_class() -> objc.ObjcClass;
+    @objc_class("NSColor") fn colour_class() -> objc.ObjcClass;
+    @objc_class("NSFont") fn font_class() -> objc.ObjcClass;
+    @objc_class("NSScreen") fn screen_class() -> objc.ObjcClass;
+    @objc_class("NSWorkspace") fn workspace_class() -> objc.ObjcClass;
+    @objc_class("NSRunningApplication") fn running_class() -> objc.ObjcClass;
+    @objc_class("NSMutableArray") fn list_class() -> objc.ObjcClass;
+
+    // The app and other apps
+    @objc("sharedApplication") fn application(cls: objc.ObjcClass) -> peek.mac.Obj;
+    @objc("setDelegate:") fn set_delegate(o: peek.mac.Obj, delegate: peek.mac.Obj);
+    @objc("run") fn run_app(app: peek.mac.Obj);
+    @objc("terminate:") fn quit(app: peek.mac.Obj, sender: Option<peek.mac.Obj>);
+    @objc("activateIgnoringOtherApps:") fn activate(app: peek.mac.Obj, all: u8);
+    @objc("applicationIconImage") fn icon(app: peek.mac.Obj) -> peek.mac.Obj;
+    @objc("bundleIdentifier") fn identifier(o: peek.mac.Obj) -> Option<peek.mac.Obj>;
+    @objc("bundlePath") fn bundle_path(bundle: peek.mac.Obj) -> Option<peek.mac.Obj>;
+    @objc("sharedWorkspace") fn workspace(cls: objc.ObjcClass) -> peek.mac.Obj;
+    @objc("openURL:") fn open(workspace: peek.mac.Obj, url: peek.mac.Obj) -> u8;
+    @objc("URLsForApplicationsWithBundleIdentifier:") fn copies(workspace: peek.mac.Obj, id: peek.mac.Obj) -> peek.mac.Obj;
+    @objc("activateFileViewerSelectingURLs:") fn reveal(workspace: peek.mac.Obj, urls: peek.mac.Obj);
+    @objc("frontmostApplication") fn frontmost(workspace: peek.mac.Obj) -> Option<peek.mac.Obj>;
+    @objc("runningApplicationsWithBundleIdentifier:") fn running(cls: objc.ObjcClass, id: peek.mac.Obj) -> peek.mac.Obj;
+    @objc("processIdentifier") fn process(app: peek.mac.Obj) -> i32;
+    // Values
+    @objc("addObject:") fn push(list: peek.mac.Obj, o: peek.mac.Obj);
+    @objc("count") fn count(list: peek.mac.Obj) -> u64;
+    @objc("objectAtIndex:") fn at(list: peek.mac.Obj, i: u64) -> peek.mac.Obj;
+    @objc("objectForKey:") fn get(dictionary: peek.mac.Obj, key: peek.mac.Obj) -> Option<peek.mac.Obj>;
+    @objc("doubleValue") fn number(o: peek.mac.Obj) -> f64;
+    fn windows(options: u32, relative_to: u32) -> Option<peek.mac.Obj> = "CGWindowListCopyWindowInfo";
+    // Windows
+    @objc("initWithContentRect:styleMask:backing:defer:")
+    fn init_window(window: peek.mac.Obj, move rect: objc.CgRect, style: u64, backing: u64, later: u8) -> peek.mac.Obj;
+    @objc("setTitle:") fn set_title(window: peek.mac.Obj, title: peek.mac.Obj);
+    @objc("setTitlebarAppearsTransparent:") fn set_clear_title(window: peek.mac.Obj, on: u8);
+    @objc("setTitleVisibility:") fn set_title_visibility(window: peek.mac.Obj, hidden: i64);
+    @objc("setReleasedWhenClosed:") fn set_released(window: peek.mac.Obj, on: u8);
+    @objc("setContentView:") fn set_content(window: peek.mac.Obj, view: peek.mac.Obj);
+    @objc("setContentSize:") fn set_content_size(window: peek.mac.Obj, move size: objc.CgSize);
+    @objc("center") fn center(window: peek.mac.Obj);
+    @objc("makeKeyAndOrderFront:") fn show(window: peek.mac.Obj, sender: Option<peek.mac.Obj>);
+    @objc("orderFrontRegardless") fn show_above(window: peek.mac.Obj);
+    @objc("orderOut:") fn hide(window: peek.mac.Obj, sender: Option<peek.mac.Obj>);
+    @objc("setLevel:") fn set_level(window: peek.mac.Obj, level: i64);
+    @objc("setCollectionBehavior:") fn set_spaces(window: peek.mac.Obj, behaviour: u64);
+    @objc("setOpaque:") fn set_opaque(window: peek.mac.Obj, on: u8);
+    @objc("setBackgroundColor:") fn set_background(window: peek.mac.Obj, colour: peek.mac.Obj);
+    @objc("setHidesOnDeactivate:") fn set_hides(panel: peek.mac.Obj, on: u8);
+    @objc("setFrameOrigin:") fn set_origin(window: peek.mac.Obj, move origin: objc.CgPoint);
+    @objc("frame") fn frame(o: peek.mac.Obj) -> objc.CgRect;
+    @objc("screens") fn screens(cls: objc.ObjcClass) -> peek.mac.Obj;
+    @objc("visibleFrame") fn visible_frame(screen: peek.mac.Obj) -> objc.CgRect;
+    // Views
+    @objc("stackViewWithViews:") fn stack(cls: objc.ObjcClass, views: peek.mac.Obj) -> peek.mac.Obj;
+    @objc("setOrientation:") fn set_orientation(stack: peek.mac.Obj, vertical: i64);
+    @objc("setAlignment:") fn set_alignment(stack: peek.mac.Obj, attribute: i64);
+    @objc("setSpacing:") fn set_spacing(stack: peek.mac.Obj, points: f64);
+    @objc("setEdgeInsets:") fn set_insets(stack: peek.mac.Obj, move insets: Insets);
+    @objc("wrappingLabelWithString:") fn label(cls: objc.ObjcClass, text: peek.mac.Obj) -> peek.mac.Obj;
+    @objc("setPreferredMaxLayoutWidth:") fn set_wrap(label: peek.mac.Obj, width: f64);
+    @objc("setFont:") fn set_font(label: peek.mac.Obj, font: peek.mac.Obj);
+    @objc("setTextColor:") fn set_text_colour(label: peek.mac.Obj, colour: peek.mac.Obj);
+    @objc("systemFontOfSize:weight:") fn font(cls: objc.ObjcClass, size: f64, weight: f64) -> peek.mac.Obj;
+    @objc("imageViewWithImage:") fn picture(cls: objc.ObjcClass, image: peek.mac.Obj) -> peek.mac.Obj;
+    @objc("setImageScaling:") fn set_scaling(picture: peek.mac.Obj, how: u64);
+    @objc("setContentTintColor:") fn set_tint(picture: peek.mac.Obj, colour: peek.mac.Obj);
+    @objc("setSymbolConfiguration:") fn set_symbol(picture: peek.mac.Obj, configuration: peek.mac.Obj);
+    @objc("configurationWithPointSize:weight:") fn symbol(cls: objc.ObjcClass, size: f64, weight: f64) -> peek.mac.Obj;
+    @objc("imageWithSystemSymbolName:accessibilityDescription:") fn symbol_image(cls: objc.ObjcClass, name: peek.mac.Obj, label: Option<peek.mac.Obj>) -> Option<peek.mac.Obj>;
+    @objc("buttonWithTitle:target:action:") fn button(cls: objc.ObjcClass, title: peek.mac.Obj, target: peek.mac.Obj, action: objc.ObjcSel) -> peek.mac.Obj;
+    @objc("setKeyEquivalent:") fn set_key(button: peek.mac.Obj, key: peek.mac.Obj);
+    @objc("setBordered:") fn set_bordered(button: peek.mac.Obj, on: u8);
+    @objc("setTag:") fn set_tag(button: peek.mac.Obj, tag: i64);
+    @objc("tag") fn tag(button: peek.mac.Obj) -> i64;
+    @objc("setBoxType:") fn set_box_type(card: peek.mac.Obj, kind: u64);
+    @objc("setBorderWidth:") fn set_border(card: peek.mac.Obj, width: f64);
+    @objc("setCornerRadius:") fn set_corners(o: peek.mac.Obj, radius: f64);
+    @objc("setFillColor:") fn set_fill(card: peek.mac.Obj, colour: peek.mac.Obj);
+    @objc("addSubview:") fn add(view: peek.mac.Obj, child: peek.mac.Obj);
+    @objc("setFrame:") fn set_frame(view: peek.mac.Obj, move frame: objc.CgRect);
+    @objc("fittingSize") fn fitting(view: peek.mac.Obj) -> objc.CgSize;
+    @objc("widthAnchor") fn width(view: peek.mac.Obj) -> peek.mac.Obj;
+    @objc("heightAnchor") fn height(view: peek.mac.Obj) -> peek.mac.Obj;
+    @objc("topAnchor") fn top(view: peek.mac.Obj) -> peek.mac.Obj;
+    @objc("bottomAnchor") fn bottom(view: peek.mac.Obj) -> peek.mac.Obj;
+    @objc("leadingAnchor") fn leading(view: peek.mac.Obj) -> peek.mac.Obj;
+    @objc("constraintEqualToAnchor:") fn same(anchor: peek.mac.Obj, other: peek.mac.Obj) -> peek.mac.Obj;
+    @objc("constraintEqualToConstant:") fn equal(anchor: peek.mac.Obj, points: f64) -> peek.mac.Obj;
+    @objc("setActive:") fn set_active(constraint: peek.mac.Obj, on: u8);
+    @objc("setContentHuggingPriority:forOrientation:") fn set_hugging(view: peek.mac.Obj, priority: f32, vertical: i64);
+    @objc("setMaterial:") fn set_material(effect: peek.mac.Obj, material: i64);
+    @objc("setState:") fn set_effect_state(effect: peek.mac.Obj, state: i64);
+    @objc("setWantsLayer:") fn set_layered(view: peek.mac.Obj, on: u8);
+    @objc("layer") fn layer(view: peek.mac.Obj) -> Option<peek.mac.Obj>;
+    @objc("setMasksToBounds:") fn set_masked(layer: peek.mac.Obj, on: u8);
+    @objc("clearColor") fn clear(cls: objc.ObjcClass) -> peek.mac.Obj;
+    @objc("secondaryLabelColor") fn secondary(cls: objc.ObjcClass) -> peek.mac.Obj;
+    @objc("quaternarySystemFillColor") fn quiet_fill(cls: objc.ObjcClass) -> peek.mac.Obj;
+    @objc("systemGreenColor") fn green(cls: objc.ObjcClass) -> peek.mac.Obj;
+    @objc("systemOrangeColor") fn orange(cls: objc.ObjcClass) -> peek.mac.Obj;
+
+    @c_symbol("peek_launched") fn launched_cb() -> std.ffi.CFn<fn(peek.mac.Obj, objc.ObjcSel, peek.mac.Obj) -> ()>;
+    @c_symbol("peek_last_closed") fn last_closed_cb() -> std.ffi.CFn<fn(peek.mac.Obj, objc.ObjcSel, peek.mac.Obj) -> u8>;
+    @c_symbol("peek_active") fn active_cb() -> std.ffi.CFn<fn(peek.mac.Obj, objc.ObjcSel, peek.mac.Obj) -> ()>;
+    @c_symbol("peek_done") fn done_cb() -> std.ffi.CFn<fn(peek.mac.Obj, objc.ObjcSel, peek.mac.Obj) -> ()>;
+    @c_symbol("peek_notices") fn notices_cb() -> std.ffi.CFn<fn(peek.mac.Obj, objc.ObjcSel, peek.mac.Obj) -> ()>;
+    @c_symbol("peek_settings") fn settings_cb() -> std.ffi.CFn<fn(peek.mac.Obj, objc.ObjcSel, peek.mac.Obj) -> ()>;
+    @c_symbol("peek_reveal") fn reveal_cb() -> std.ffi.CFn<fn(peek.mac.Obj, objc.ObjcSel, peek.mac.Obj) -> ()>;
+    @c_symbol("peek_query") fn query_cb() -> std.ffi.CFn<fn(u64) -> ()>;
+    @c_symbol("peek_answer") fn answer_cb() -> std.ffi.CFn<fn(u64) -> ()>;
+    @c_symbol("peek_tick") fn tick_cb() -> std.ffi.CFn<fn(u64) -> ()>;
+}
+
+/// Both extensions together: off when either is off.
+@derive(Copy, Eq)
+priv enum Switch { On, Off, Unknown }
+
+/// What stands between Peek and Quick Look on this Mac.
+@derive(Eq)
+priv struct Status {
+    extensions: Switch,
+    /// Other registered copies of Peek with its preview extension. With two
+    /// or more copies, Quick Look uses none of them.
+    copies: Vec<str>,
+    /// Started from a download that macOS runs from a hidden copy (App
+    /// Translocation). Quick Look does not use that copy.
+    translocated: bool,
+}
+
+/// Used on the main thread only. The window and the panel are never freed.
+priv struct App {
+    window: u64,
+    status: Status,
+    /// The instruction that floats over System Settings. 0: not shown.
+    panel: u64,
+    /// Looks at the System Settings window since the guide opened.
+    ticks: u64,
+    /// The app was not running: it shows the pane it had last and drops the
+    /// link, which is sent again once its window is there.
+    cold: bool,
+    seen: bool,
+    wait: u64,
+}
+
+/// The state of the extensions, read in the background.
+priv struct Query { app: u64, id: str, own: str, copies: Vec<str>, status: Status }
+
+priv extern service Entry { fn run() -> u8 = "peek_run_app"; }
+
+pub fn main() -> u8 { provide { Entry } { Entry.run() } }
+
+@c_fn("peek_run_app")
+pub fn run() -> u8 {
+    provide { std.Unsafe } { provide { peek.mac.Mac, Kit, objc.Runtime } {
+        peek.mac.make_class(peek.mac.Mac.object_class(), c"PeekApp", true, [c"NSApplicationDelegate"], [
+            peek.mac.Method { name: c"applicationDidFinishLaunching:", imp: Kit.launched_cb().raw(), types: c"v@:@" },
+            peek.mac.Method { name: c"applicationShouldTerminateAfterLastWindowClosed:", imp: Kit.last_closed_cb().raw(), types: c"c@:@" },
+            peek.mac.Method { name: c"applicationDidBecomeActive:", imp: Kit.active_cb().raw(), types: c"v@:@" },
+            peek.mac.Method { name: c"done:", imp: Kit.done_cb().raw(), types: c"v@:@" },
+            peek.mac.Method { name: c"notices:", imp: Kit.notices_cb().raw(), types: c"v@:@" },
+            peek.mac.Method { name: c"settings:", imp: Kit.settings_cb().raw(), types: c"v@:@" },
+            peek.mac.Method { name: c"reveal:", imp: Kit.reveal_cb().raw(), types: c"v@:@" },
+        ])
+        let Some(cls) = objc.Runtime.get_class(c"PeekApp") else { return 1 }
+        let this = peek.mac.Mac.new(cls)
+        peek.mac.set_state(this, std.hot.box_new<App>(App {
+            window: 0, status: Status { extensions: .Unknown, copies: [], translocated: bundle_path().contains("/AppTranslocation/") },
+            panel: 0, ticks: 0, cold: false, seen: false, wait: 0,
+        }))
+        let app = Kit.application(Kit.application_class())
+        Kit.set_delegate(app, this)
+        Kit.run_app(app)
+        0
+    } }
+}
+
+priv fn bundle_path() -> str needs { peek.mac.Mac, Kit } { peek.mac.string(Kit.bundle_path(peek.mac.Mac.main_bundle(peek.mac.Mac.bundle_class()))) }
+
+@c_fn("peek_launched")
+pub fn launched(this: peek.mac.Obj, _cmd: objc.ObjcSel, _note: peek.mac.Obj) {
+    provide { std.Unsafe } { provide { peek.mac.Mac, Kit, objc.Runtime, std.sys.Host } {
+        // Title bar, close button, content up to the top; 2: buffered.
+        let window = Kit.init_window(peek.mac.Mac.alloc(Kit.window_class()), objc.CgRect.new(0.0, 0.0, 500.0, 300.0), 1 | 2 | 32768, 2, 0)
+        Kit.set_title(window, peek.mac.text("Peek"))
+        Kit.set_clear_title(window, 1)
+        Kit.set_title_visibility(window, 1)
+        Kit.set_released(window, 0)
+        std.hot.with_box_mut<App, ()>(peek.mac.state_of(this), { mut a: App => a.window = window.raw() })
+        draw(this)
+        Kit.center(window)
+        Kit.show(window, .None)
+        // An agent app does not come to the front by itself.
+        Kit.activate(Kit.application(Kit.application_class()), 1)
+        refresh(this)
+    } }
+}
+
+@c_fn("peek_last_closed")
+pub fn last_closed(_this: peek.mac.Obj, _cmd: objc.ObjcSel, _app: peek.mac.Obj) -> u8 { 1 }
+
+@c_fn("peek_active")
+pub fn active(this: peek.mac.Obj, _cmd: objc.ObjcSel, _note: peek.mac.Obj) { provide { std.Unsafe } { provide { peek.mac.Mac, Kit } { refresh(this) } } }
+
+@c_fn("peek_done")
+pub fn done(_this: peek.mac.Obj, _cmd: objc.ObjcSel, _sender: peek.mac.Obj) { provide { Kit } { Kit.quit(Kit.application(Kit.application_class()), .None) } }
+
+@c_fn("peek_notices")
+pub fn notices(_this: peek.mac.Obj, _cmd: objc.ObjcSel, _sender: peek.mac.Obj) {
+    provide { std.Unsafe } { provide { peek.mac.Mac, Kit } {
+        let file = peek.mac.Mac.file_url(peek.mac.Mac.url_class(), peek.mac.text(peek.mac.resource("Acknowledgements.html")))
+        let _ = Kit.open(Kit.workspace(Kit.workspace_class()), file)
+    } }
+}
+
+@c_fn("peek_reveal")
+pub fn reveal(this: peek.mac.Obj, _cmd: objc.ObjcSel, sender: peek.mac.Obj) {
+    provide { std.Unsafe } { provide { peek.mac.Mac, Kit } {
+        let copies = std.hot.with_box<App, Vec<str>>(peek.mac.state_of(this), { a: App => a.status.copies.clone() })
+        let i = Kit.tag(sender).to_u64()
+        if i >= copies.len() { return }
+        Kit.reveal(Kit.workspace(Kit.workspace_class()), list([peek.mac.Mac.file_url(peek.mac.Mac.url_class(), peek.mac.text(copies[i]))]))
+    } }
+}
+
+priv fn list(items: [peek.mac.Obj]) -> peek.mac.Obj needs { peek.mac.Mac, Kit } {
+    let out = peek.mac.Mac.autorelease(peek.mac.Mac.new(Kit.list_class()))
+    for o in items { Kit.push(out, o) }
+    out
+}
+
+// Status
+
+/// Reads the status in the background, then draws it.
+priv fn refresh(this: peek.mac.Obj) needs { peek.mac.Mac, Kit } {
+    let id = peek.mac.string(Kit.identifier(peek.mac.Mac.main_bundle(peek.mac.Mac.bundle_class())))
+    let urls = Kit.copies(Kit.workspace(Kit.workspace_class()), peek.mac.text(id))
+    let copies: Vec<str> = []
+    for i in 0..Kit.count(urls) { copies.push(peek.mac.string(peek.mac.Mac.path(Kit.at(urls, i)))) }
+    let own = bundle_path()
+    let status = Status { extensions: .Unknown, copies: [], translocated: own.contains("/AppTranslocation/") }
+    let query = std.hot.box_new_shared<Query>(Query { app: this.raw(), id, own, copies, status })
+    peek.mac.Mac.later(peek.mac.Mac.global_queue(25, 0), query, Kit.query_cb().raw())
+}
+
+@c_fn("peek_query")
+pub fn query(q: u64) {
+    provide { std.Unsafe } { provide { peek.mac.Mac, Kit, std.sys.Host } {
+        let (id, own, copies) = std.hot.with_box<Query, (str, str, Vec<str>)>(q, { q: Query => (q.id.clone(), q.own.clone(), q.copies.clone()) })
+        let own = real_path(own)
+        let others: Vec<str> = []
+        for copy in copies {
+            let has_preview = try { std.sys.Fs.exists("$copy/Contents/PlugIns/PeekPreview.appex")? } catch { _ => false }
+            if has_preview && real_path(copy) != own { others.push(copy.clone()) }
+        }
+        let preview = read_switch("$id.preview")
+        let thumbnail = read_switch("$id.thumbnail")
+        let both: Switch = if preview == .Off || thumbnail == .Off { .Off } else if preview == .On && thumbnail == .On { .On } else { .Unknown }
+        std.hot.with_box_mut<Query, ()>(q, { mut q: Query =>
+            q.status.extensions = both
+            q.status.copies = others.clone()
+        })
+        peek.mac.Mac.later(peek.mac.Mac.main_queue().raw(), q, Kit.answer_cb().raw())
+    } }
+}
+
+priv fn real_path(path: str) -> str needs { std.sys.Fs } { try { std.sys.Fs.resolve(path)? } catch { _ => path.clone() } }
+
+/// The state of an extension, from `pluginkit`. The first character of its
+/// line is the user's choice: `+` on, `-` off, a space for the default (on
+/// for Quick Look).
+priv fn read_switch(id: str) -> Switch needs { std.sys.Process } {
+    let command = std.sys.command("/usr/bin/pluginkit")
+    for a in ["-m", "-i", id.clone()] { std.sys.arg(mut command, a) }
+    let out = try { std.sys.Process.run_status(command)?.stdout } catch { _ => return .Unknown }
+    for line in out.split("\n") {
+        if line.contains("$id(") { return match line.byte(0) { '+' | ' ' => .On, '-' => .Off, _ => .Unknown } }
+    }
+    .Unknown
+}
+
+@c_fn("peek_answer")
+pub fn answer(q: u64) {
+    provide { std.Unsafe } { provide { peek.mac.Mac, Kit, objc.Runtime } {
+        let Query { app, status, .. } = std.hot.box_into_inner<Query>(q)
+        let this = peek.mac.Obj.of(app)
+        let state = peek.mac.state_of(this)
+        let (changed, guided) = std.hot.with_box<App, (bool, bool)>(state, { a: App => (a.status != status, a.panel != 0) })
+        if changed {
+            std.hot.with_box_mut<App, ()>(state, { mut a: App => a.status = status.clone() })
+            draw(this)
+        }
+        // The user has switched Peek on: come back.
+        if guided && status.extensions == .On {
+            close_guide(this)
+            Kit.activate(Kit.application(Kit.application_class()), 1)
+        }
+    } }
+}
+
+// The window
+
+priv fn draw(this: peek.mac.Obj) needs { peek.mac.Mac, Kit, objc.Runtime, std.Unsafe } {
+    let (window, status) = std.hot.with_box<App, (u64, Status)>(peek.mac.state_of(this), { a: App => (a.window, a.status.clone()) })
+    let title = stack([label("Peek", 22.0, 0.4, 374.0), quiet("Quick Look previews for notebooks, Markdown and code.", 13.0, 374.0)], true, 2.0)
+    let rows: Vec<peek.mac.Obj> = [stack([app_icon(64.0), title], false, 14.0)]
+    if status.translocated {
+        rows.push(row("exclamationmark.triangle.fill", .Off, "Move Peek to Applications",
+            "Peek runs from a temporary copy. Move it to the Applications folder, then open it again.", .None))
+    } else {
+        for i in 0..status.copies.len() {
+            let show = button("Show in Finder", this, c"reveal:")
+            Kit.set_tag(show, i.to_i64())
+            rows.push(row("exclamationmark.triangle.fill", .Off, "Another copy of Peek is installed",
+                "With two copies, Quick Look uses neither. Move this copy to the Trash: ${status.copies[i]}", .Some(show)))
+        }
+        rows.push(match status.extensions {
+            .On => row("checkmark.circle.fill", .On, "Peek is on", "Select a notebook, Markdown or code file in Finder and press Space.", .None),
+            .Off => row("exclamationmark.circle.fill", .Off, "Peek is off in Quick Look",
+                "Switch on Peek in System Settings. Peek shows you where.", .Some(button("Turn On…", this, c"settings:"))),
+            .Unknown => row("questionmark.circle.fill", .Unknown, "Check that Peek is on",
+                "Peek cannot read its switches in System Settings. Make sure both are on.", .Some(button("Open Settings…", this, c"settings:"))),
+        })
+    }
+    let close = button("Done", this, c"done:")
+    Kit.set_key(close, peek.mac.text("\r"))
+    let licences = button("Acknowledgements", this, c"notices:")
+    Kit.set_bordered(licences, 0)
+    let note = quiet("Peek does not need to stay open. Quick Look starts it when it needs it.", 12.0, 230.0)
+    Kit.set_hugging(note, 1.0, 0)
+    let foot = stack([note, licences, close], false, 10.0)
+    fix(Kit.width(foot), COLUMN)
+    rows.push(foot)
+    let content = stack(rows, true, 16.0)
+    Kit.set_insets(content, Insets { top: 32.0, left: 24.0, bottom: 24.0, right: 24.0 })
+    let window = peek.mac.Obj.of(window)
+    Kit.set_content(window, content)
+    Kit.set_content_size(window, Kit.fitting(content))
+}
+
+/// A rounded card with a symbol, a title, a detail and a button.
+priv fn row(symbol: str, tint: Switch, title: str, detail: str, action: Option<peek.mac.Obj>) -> peek.mac.Obj needs { peek.mac.Mac, Kit } {
+    let mark = Kit.picture(Kit.picture_class(), Kit.symbol_image(Kit.image_class(), peek.mac.text(symbol), .None) ?? Kit.icon(Kit.application(Kit.application_class())))
+    Kit.set_symbol(mark, Kit.symbol(Kit.symbol_class(), 17.0, 0.0))
+    Kit.set_tint(mark, match tint { .On => Kit.green(Kit.colour_class()), .Off => Kit.orange(Kit.colour_class()), .Unknown => Kit.secondary(Kit.colour_class()) })
+    fix(Kit.width(mark), 24.0)
+    let wrap = ROW - 36.0 - if action is .Some(b) { Kit.fitting(b).width + 12.0 } else { 0.0 }
+    let words = stack([label(title, 13.0, 0.3, wrap), quiet(detail, 13.0, wrap)], true, 2.0)
+    fix(Kit.width(words), wrap)
+    // On the column: a row keeps only its insets at the sides.
+    Kit.set_insets(words, Insets { top: 14.0, left: 0.0, bottom: 14.0, right: 0.0 })
+    let parts: Vec<peek.mac.Obj> = [mark, words]
+    if action is .Some(b) { parts.push(b) }
+    let inside = stack(parts, false, 12.0)
+    Kit.set_insets(inside, Insets { top: 0.0, left: 14.0, bottom: 0.0, right: 14.0 })
+    let card = peek.mac.Mac.autorelease(peek.mac.Mac.new(Kit.box_class()))
+    // 4: NSBoxCustom.
+    Kit.set_box_type(card, 4)
+    Kit.set_border(card, 0.0)
+    Kit.set_corners(card, 12.0)
+    Kit.set_fill(card, Kit.quiet_fill(Kit.colour_class()))
+    Kit.add(card, inside)
+    for (a, b) in [(Kit.top(inside), Kit.top(card)), (Kit.bottom(inside), Kit.bottom(card)), (Kit.leading(inside), Kit.leading(card))] {
+        Kit.set_active(Kit.same(a, b), 1)
+    }
+    fix(Kit.width(card), COLUMN)
+    card
+}
+
+priv fn stack(views: [peek.mac.Obj], vertical: bool, spacing: f64) -> peek.mac.Obj needs { peek.mac.Mac, Kit } {
+    let out = Kit.stack(Kit.stack_class(), list(views))
+    Kit.set_orientation(out, if vertical { 1 } else { 0 })
+    // 5: leading; 10: centre.
+    Kit.set_alignment(out, if vertical { 5 } else { 10 })
+    Kit.set_spacing(out, spacing)
+    out
+}
+
+/// Text that wraps at `width`.
+priv fn label(text: str, size: f64, weight: f64, width: f64) -> peek.mac.Obj needs { peek.mac.Mac, Kit } {
+    let out = Kit.label(Kit.label_class(), peek.mac.text(text))
+    Kit.set_font(out, Kit.font(Kit.font_class(), size, weight))
+    Kit.set_wrap(out, width)
+    out
+}
+
+priv fn quiet(text: str, size: f64, width: f64) -> peek.mac.Obj needs { peek.mac.Mac, Kit } {
+    let out = label(text, size, 0.0, width)
+    Kit.set_text_colour(out, Kit.secondary(Kit.colour_class()))
+    out
+}
+
+priv fn button(title: str, target: peek.mac.Obj, action: std.ffi.CStr) -> peek.mac.Obj needs { peek.mac.Mac, Kit, objc.Runtime } {
+    Kit.button(Kit.button_class(), peek.mac.text(title), target, objc.Runtime.sel_register(action))
+}
+
+priv fn app_icon(side: f64) -> peek.mac.Obj needs { Kit } {
+    let out = Kit.picture(Kit.picture_class(), Kit.icon(Kit.application(Kit.application_class())))
+    // 3: scale up or down.
+    Kit.set_scaling(out, 3)
+    fix(Kit.width(out), side)
+    fix(Kit.height(out), side)
+    out
+}
+
+priv fn fix(anchor: peek.mac.Obj, points: f64) needs { Kit } { Kit.set_active(Kit.equal(anchor, points), 1) }
+
+// The guide
+
+/// Opens the Quick Look extensions in System Settings and floats a short
+/// instruction over the bottom of its window, until both are on or System
+/// Settings quits. Modelled on Hex's permission guide.
+@c_fn("peek_settings")
+pub fn settings(this: peek.mac.Obj, _cmd: objc.ObjcSel, _sender: peek.mac.Obj) {
+    provide { std.Unsafe } { provide { peek.mac.Mac, Kit } {
+        let is_open = std.hot.with_box<App, bool>(peek.mac.state_of(this), { a: App => a.panel != 0 })
+        let cold = settings_process() is .None
+        if !open_pane() { return }
+        // A running guide goes on.
+        if is_open { return }
+        let panel = make_panel()
+        std.hot.with_box_mut<App, ()>(peek.mac.state_of(this), { mut a: App =>
+            a.panel = panel.raw()
+            a.ticks = 0
+            a.cold = cold
+            a.seen = false
+            a.wait = 0
+        })
+        next_tick(this)
+    } }
+}
+
+priv fn open_pane() -> bool needs { peek.mac.Mac, Kit } {
+    let Some(url) = peek.mac.Mac.url(peek.mac.Mac.url_class(), peek.mac.text(PANE)) else { return false }
+    Kit.open(Kit.workspace(Kit.workspace_class()), url) != 0
+}
+
+priv fn make_panel() -> peek.mac.Obj needs { peek.mac.Mac, Kit } {
+    let words = stack([
+        label("↑  Scroll to Peek and switch on both of its switches", 13.0, 0.3, 420.0),
+        quiet("Peek Preview and Peek Thumbnail. Then click Done.", 12.0, 420.0),
+    ], true, 2.0)
+    Kit.set_insets(words, Insets { top: 14.0, left: 0.0, bottom: 14.0, right: 0.0 })
+    let content = stack([app_icon(32.0), words], false, 12.0)
+    Kit.set_insets(content, Insets { top: 0.0, left: 18.0, bottom: 0.0, right: 18.0 })
+    let size = Kit.fitting(content)
+    let bounds = objc.CgRect { origin: objc.CgPoint.zero(), size }
+    let ground = peek.mac.Mac.autorelease(peek.mac.Mac.new(Kit.effect_class()))
+    // Popover material, also while Peek is not the active app.
+    Kit.set_material(ground, 6)
+    Kit.set_effect_state(ground, 1)
+    Kit.set_layered(ground, 1)
+    if Kit.layer(ground) is .Some(l) {
+        Kit.set_corners(l, 18.0)
+        Kit.set_masked(l, 1)
+    }
+    Kit.set_frame(ground, bounds)
+    Kit.set_frame(content, bounds)
+    Kit.add(ground, content)
+    // 128: does not activate Peek; no title bar.
+    let panel = Kit.init_window(peek.mac.Mac.alloc(Kit.panel_class()), bounds, 128, 2, 0)
+    // 3: floats. On all Spaces, and beside full-screen apps.
+    Kit.set_level(panel, 3)
+    Kit.set_spaces(panel, 1 | 256)
+    Kit.set_opaque(panel, 0)
+    Kit.set_background(panel, Kit.clear(Kit.colour_class()))
+    Kit.set_hides(panel, 0)
+    Kit.set_released(panel, 0)
+    Kit.set_content(panel, ground)
+    panel
+}
+
+priv fn next_tick(this: peek.mac.Obj) needs { peek.mac.Mac, Kit } {
+    peek.mac.Mac.at(peek.mac.Mac.time(0, TICK), peek.mac.Mac.main_queue().raw(), this.raw(), Kit.tick_cb().raw())
+}
+
+@c_fn("peek_tick")
+pub fn tick(raw: u64) {
+    provide { std.Unsafe } { provide { peek.mac.Mac, Kit } {
+        let this = peek.mac.Obj.of(raw)
+        let state = peek.mac.state_of(this)
+        let (panel, ticks, cold, seen, wait, known) = std.hot.with_box_mut<App, (u64, u64, bool, bool, u64, bool)>(state, { mut a: App =>
+            a.ticks += 1
+            (a.panel, a.ticks, a.cold, a.seen, a.wait, a.status.extensions != .Unknown)
+        })
+        if panel == 0 { return }
+        let panel = peek.mac.Obj.of(panel)
+        // In a sandbox the switches cannot be read; the guide then stays
+        // until System Settings quits.
+        if known && ticks % 5 == 0 { refresh(this) }
+        if settings_frame() is .Some(frame) {
+            if cold {
+                // Its window has just come: give it 400 ms.
+                if wait < 4 { std.hot.with_box_mut<App, ()>(state, { mut a: App => a.wait += 1 }) } else {
+                    std.hot.with_box_mut<App, ()>(state, { mut a: App => a.cold = false })
+                    let _ = open_pane()
+                }
+            } else {
+                std.hot.with_box_mut<App, ()>(state, { mut a: App => a.seen = true })
+                // Only over System Settings, not over the app the user
+                // switched to.
+                let front = if Kit.frontmost(Kit.workspace(Kit.workspace_class())) is .Some(a) { peek.mac.string(Kit.identifier(a)) } else { "" }
+                if front == SETTINGS { place(panel, frame) } else { Kit.hide(panel, .None) }
+            }
+        } else {
+            Kit.hide(panel, .None)
+            // Once seen, a window that is gone may be on another Space; stop
+            // only when System Settings quits. Before, wait 10 s for it.
+            if if seen { settings_process() is .None } else { ticks > 100 } { return close_guide(this) }
+        }
+        next_tick(this)
+    } }
+}
+
+priv fn close_guide(this: peek.mac.Obj) needs { peek.mac.Mac, Kit, std.Unsafe } {
+    let panel = std.hot.with_box_mut<App, u64>(peek.mac.state_of(this), { mut a: App => std.mem.replace(mut a.panel, 0) })
+    if panel == 0 { return }
+    Kit.hide(peek.mac.Obj.of(panel), .None)
+    peek.mac.Mac.drop(peek.mac.Obj.of(panel))
+}
+
+/// Centred near the bottom of the Settings window, under the sheet, on the
+/// screen that shows most of it.
+priv fn place(panel: peek.mac.Obj, settings: objc.CgRect) needs { Kit } {
+    let size = Kit.frame(panel).size
+    let screens = Kit.screens(Kit.screen_class())
+    let visible = settings
+    let most: f64 = -1.0
+    for i in 0..Kit.count(screens) {
+        let screen = Kit.at(screens, i)
+        let area = overlap(Kit.frame(screen), settings)
+        if area > most {
+            most = area
+            visible = Kit.visible_frame(screen)
+        }
+    }
+    let x = clamp(settings.origin.x + (settings.size.width - size.width) / 2.0, visible.origin.x + 8.0, visible.origin.x + visible.size.width - size.width - 8.0)
+    let y = clamp(settings.origin.y + 20.0, visible.origin.y + 8.0, visible.origin.y + visible.size.height - size.height - 8.0)
+    Kit.set_origin(panel, objc.CgPoint.new(x, y))
+    Kit.show_above(panel)
+}
+
+priv fn clamp(x: f64, low: f64, high: f64) -> f64 { let x = if x < low { low } else { x }; if x > high { high } else { x } }
+
+priv fn overlap(a: objc.CgRect, b: objc.CgRect) -> f64 {
+    let w = shared(a.origin.x, a.size.width, b.origin.x, b.size.width)
+    w * shared(a.origin.y, a.size.height, b.origin.y, b.size.height)
+}
+
+/// How much of two ranges is common.
+priv fn shared(a: f64, a_size: f64, b: f64, b_size: f64) -> f64 {
+    let from = if a > b { a } else { b }
+    let to = if a + a_size < b + b_size { a + a_size } else { b + b_size }
+    if to > from { to - from } else { 0.0 }
+}
+
+priv fn settings_process() -> Option<f64> needs { peek.mac.Mac, Kit } {
+    let apps = Kit.running(Kit.running_class(), peek.mac.text(SETTINGS))
+    if Kit.count(apps) == 0 { .None } else { .Some(Kit.process(Kit.at(apps, 0)).to_f64()) }
+}
+
+/// The largest window of System Settings on screen, in AppKit coordinates.
+/// Window bounds and owners need no permission.
+priv fn settings_frame() -> Option<objc.CgRect> needs { peek.mac.Mac, Kit } {
+    let process = settings_process()?
+    // On screen, without the desktop.
+    let windows = peek.mac.Mac.autorelease(Kit.windows(1 | 16, 0)?)
+    let best = objc.CgRect.zero()
+    for i in 0..Kit.count(windows) {
+        let w = Kit.at(windows, i)
+        if field(w, "kCGWindowOwnerPID") != process || field(w, "kCGWindowLayer") != 0.0 { continue }
+        let Some(bounds) = Kit.get(w, peek.mac.text("kCGWindowBounds")) else { continue }
+        let frame = objc.CgRect.new(field(bounds, "X"), field(bounds, "Y"), field(bounds, "Width"), field(bounds, "Height"))
+        if frame.size.width < 300.0 || frame.size.height < 200.0 { continue }
+        if frame.size.width * frame.size.height > best.size.width * best.size.height { best = frame }
+    }
+    let screens = Kit.screens(Kit.screen_class())
+    if best.size.width == 0.0 || Kit.count(screens) == 0 { return .None }
+    // Quartz counts from the top of the first screen, AppKit from its bottom.
+    let top = Kit.frame(Kit.at(screens, 0)).size.height
+    .Some(objc.CgRect.new(best.origin.x, top - best.origin.y - best.size.height, best.size.width, best.size.height))
+}
+
+priv fn field(dictionary: peek.mac.Obj, key: str) -> f64 needs { peek.mac.Mac, Kit } {
+    if Kit.get(dictionary, peek.mac.text(key)) is .Some(n) { Kit.number(n) } else { -1.0 }
+}

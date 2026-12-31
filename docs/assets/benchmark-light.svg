@@ -1,0 +1,77 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="840" height="390" viewBox="0 0 840 390" role="img" aria-label="Peek end-to-end Quick Look latency on Apple M3: under 100 ms from 30 KB notebooks to 50 MB source files">
+  <rect width="840" height="390" rx="12" fill="#ffffff" stroke="#d0d7de"/>
+  <g font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
+    <text x="28" y="36" fill="#1f2328" font-size="16" font-weight="600">End-to-End Quick Look Latency (WKWebView, Apple M3)</text>
+    <text x="28" y="56" fill="#656d76" font-size="12">Median of 3 runs via scripts/timing · Time from Spacebar to visible preview stays under 100 ms up to 50 MB</text>
+
+    <!-- Legend -->
+    <rect x="28" y="72" width="10" height="10" rx="2" fill="#0969da"/>
+    <text x="44" y="81" fill="#1f2328" font-size="11.5">Rust first screen (render)</text>
+    <rect x="200" y="72" width="10" height="10" rx="2" fill="#1a7f37"/>
+    <text x="216" y="81" fill="#1f2328" font-size="11.5">Quick Look visible (includes WebKit startup + KaTeX)</text>
+    <line x1="538" y1="77" x2="558" y2="77" stroke="#bc4c00" stroke-width="1.5" stroke-dasharray="4 3"/>
+    <text x="564" y="81" fill="#bc4c00" font-size="11.5">100 ms threshold</text>
+
+    <!-- Plot area: x=240 (0 ms) to x=600 (100 ms) => 3.6 px/ms -->
+    <g stroke="#eaeef2" stroke-width="1">
+      <line x1="240" y1="100" x2="240" y2="338"/>
+      <line x1="330" y1="100" x2="330" y2="338"/>
+      <line x1="420" y1="100" x2="420" y2="338"/>
+      <line x1="510" y1="100" x2="510" y2="338"/>
+    </g>
+    <!-- 100 ms dashed line at x = 600 -->
+    <line x1="600" y1="100" x2="600" y2="338" stroke="#bc4c00" stroke-width="1.5" stroke-dasharray="5 4" opacity="0.85"/>
+
+    <!-- X-axis labels -->
+    <g fill="#656d76" font-size="11" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">
+      <text x="240" y="356">0 ms</text>
+      <text x="330" y="356">25 ms</text>
+      <text x="420" y="356">50 ms</text>
+      <text x="510" y="356">75 ms</text>
+      <text x="600" y="356" fill="#bc4c00" font-weight="600">100 ms</text>
+    </g>
+
+    <!-- Rows -->
+    <text x="228" y="122" fill="#1f2328" font-size="12" text-anchor="end">JupyterNotebook.ipynb (194 KB)</text>
+    <rect x="240" y="109" width="209" height="18" rx="4" fill="#1a7f37" opacity="0.88"/>
+    <rect x="240" y="109" width="22" height="18" rx="4" fill="#0969da"/>
+    <text x="618" y="122" fill="#1f2328" font-size="11.5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">58 ms <tspan fill="#656d76">(6 ms Rust)</tspan></text>
+
+    <text x="228" y="150" fill="#1f2328" font-size="12" text-anchor="end">sample.ipynb (30 KB + KaTeX)</text>
+    <rect x="240" y="137" width="310" height="18" rx="4" fill="#1a7f37" opacity="0.88"/>
+    <rect x="240" y="137" width="18" height="18" rx="4" fill="#0969da"/>
+    <text x="618" y="150" fill="#1f2328" font-size="11.5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">86 ms <tspan fill="#656d76">(5 ms Rust)</tspan></text>
+
+    <text x="228" y="178" fill="#1f2328" font-size="12" text-anchor="end">example.md (GFM + KaTeX)</text>
+    <rect x="240" y="165" width="335" height="18" rx="4" fill="#1a7f37" opacity="0.88"/>
+    <rect x="240" y="165" width="11" height="18" rx="3" fill="#0969da"/>
+    <text x="618" y="178" fill="#1f2328" font-size="11.5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">93 ms <tspan fill="#656d76">(3 ms Rust)</tspan></text>
+
+    <text x="228" y="206" fill="#1f2328" font-size="12" text-anchor="end">Rust · 1 MB</text>
+    <rect x="240" y="193" width="259" height="18" rx="4" fill="#1a7f37" opacity="0.88"/>
+    <rect x="240" y="193" width="25" height="18" rx="4" fill="#0969da"/>
+    <text x="618" y="206" fill="#1f2328" font-size="11.5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">72 ms <tspan fill="#656d76">(7 ms Rust)</tspan></text>
+
+    <text x="228" y="234" fill="#1f2328" font-size="12" text-anchor="end">Rust · 10 MB</text>
+    <rect x="240" y="221" width="302" height="18" rx="4" fill="#1a7f37" opacity="0.88"/>
+    <rect x="240" y="221" width="32" height="18" rx="4" fill="#0969da"/>
+    <text x="618" y="234" fill="#1f2328" font-size="11.5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">84 ms <tspan fill="#656d76">(9 ms Rust)</tspan></text>
+
+    <text x="228" y="262" fill="#1f2328" font-size="12" text-anchor="end" font-weight="600">Rust · 50 MB</text>
+    <rect x="240" y="249" width="306" height="18" rx="4" fill="#1a7f37" opacity="0.88"/>
+    <rect x="240" y="249" width="68" height="18" rx="4" fill="#0969da"/>
+    <text x="618" y="262" fill="#1f2328" font-size="11.5" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">85 ms <tspan fill="#656d76" font-weight="400">(19 ms Rust)</tspan></text>
+
+    <text x="228" y="290" fill="#1f2328" font-size="12" text-anchor="end" font-weight="600">C++ · 50 MB</text>
+    <rect x="240" y="277" width="346" height="18" rx="4" fill="#1a7f37" opacity="0.88"/>
+    <rect x="240" y="277" width="68" height="18" rx="4" fill="#0969da"/>
+    <text x="618" y="290" fill="#1f2328" font-size="11.5" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">96 ms <tspan fill="#656d76" font-weight="400">(19 ms Rust)</tspan></text>
+
+    <text x="228" y="318" fill="#1f2328" font-size="12" text-anchor="end">Python · 10 MB</text>
+    <rect x="240" y="305" width="266" height="18" rx="4" fill="#1a7f37" opacity="0.88"/>
+    <rect x="240" y="305" width="32" height="18" rx="4" fill="#0969da"/>
+    <text x="618" y="318" fill="#1f2328" font-size="11.5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">74 ms <tspan fill="#656d76">(9 ms Rust)</tspan></text>
+
+    <text x="28" y="378" fill="#656d76" font-size="11">Remaining parts stream in the background after Quick Look opens (full 50 MB Rust finishes in 926 ms; C++ in 1,286 ms).</text>
+  </g>
+</svg>

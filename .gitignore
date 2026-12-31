@@ -1,8 +1,2 @@
-target/
-.DS_Store
-apple/PeekKit/PeekCoreFFI.xcframework/
-apple/*.xcodeproj/
 build/
-xcuserdata/
-.build/
-apple/Support/Acknowledgements.html
+.DS_Store

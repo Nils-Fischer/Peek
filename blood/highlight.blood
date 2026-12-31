@@ -1,0 +1,620 @@
+/// Code highlighting. Output is flat: each run of text gets at most one
+/// `<span>` with a one-letter class (see the `.hl` rules in `style.css`).
+/// One span per scope would make the markup about 20 times larger than the
+/// code.
+///
+/// Text is highlighted in blocks, in order, so that a large file can show its
+/// start before the rest is done. The colours are the same as one serial
+/// pass: the parser state carries over from block to block.
+namespace peek
+
+/// Longest line that is highlighted, in bytes. Minified files are one long
+/// line, which no block boundary splits. Editors stop at a similar limit (VS
+/// Code: 20,000). A longer line is plain text; the lines around it keep their
+/// colours.
+pub const LONG_LINE: u64 = 20_000
+
+/// The first block: the first screens, highlighted at once. At most this
+/// many lines and bytes, so that its time does not grow with the file.
+priv const FIRST_LINES: u64 = 120
+priv const FIRST: u64 = 16_384
+/// Later blocks of a file. Each is one part of the page.
+priv const CHUNK: u64 = 32_768
+/// Blocks per wave. More are a little faster on many cores, but each thread
+/// needs its own regexes: 32 took up to twice the memory.
+priv const WAVE: u64 = 6
+priv const EMPTY_LINE: [u8; 1] = b"\n"
+/// Lines between two marks (see `run`).
+priv const MARK: u64 = 16
+/// Bytes of a file that are highlighted; the rest is plain text. In WebKit,
+/// highlighted code takes about 60 MB of memory per MB (a span and a text
+/// node per token), plain text about 3 MB.
+priv const COLOURS: u64 = 4_194_304
+/// Longest line that the parser goes over without colouring it (see
+/// `Engine.parse_long`): it delays the parts after such a line.
+priv const LONG_PARSE: u64 = 262_144
+/// Characters per row of wrapped long-line text, for its estimated height.
+priv const WRAP: u64 = 110
+
+/// The grammars, and those parts of them that are in use.
+pub linear struct Highlighter { pack: Pack, table: Table }
+
+pub fn Highlighter.new(move pack: Pack) -> Highlighter {
+    let table = Table.new(pack)
+    Highlighter { pack: move pack, table: move table }
+}
+
+pub fn Highlighter.close(move hl: Highlighter) {
+    let Highlighter { pack, .. } = hl
+    pack.close()
+}
+
+/// A grammar and how to apply it.
+@derive(Copy, Eq)
+pub struct Grammar {
+    syntax: u64,
+    /// Jupyter's Python: `%magic` and `!shell` lines (see `run`).
+    ipython: bool,
+}
+
+priv fn grammar(found: Option<u64>) -> Option<Grammar> {
+    if found is .Some(syntax) { .Some(Grammar { syntax, ipython: false }) } else { .None }
+}
+
+priv fn start(hl: Highlighter, g: Grammar) -> State { State.new(syntax_start(hl.pack, g.syntax)) }
+
+/// The grammar of a file: from its extension, then the whole name
+/// (`Makefile`), then the first line (`#!/bin/sh`).
+pub fn file_grammar(hl: Highlighter, code: [u8], name: str) -> Option<Grammar> {
+    let lower = name.ascii_lower_str()
+    let ext = extension(name) ?? lower
+    // Extensions without a grammar of their own: the closest one.
+    let ext = match ext {
+        "geojson" | "jsonc" | "json5" => "json",
+        "plist" => "xml",
+        "csh" | "tcsh" | "ksh" => "bash",
+        "astro" => "html",
+        // ASP's grammar is VBScript.
+        "vb" | "vbs" => "asa",
+        "containerfile" => "dockerfile",
+        // Lock files of many tools. The grammars name some (`Cargo.lock`,
+        // `uv.lock`, `Pipfile.lock`); the others by their format.
+        "lock" => match lower {
+            "yarn.lock" | "podfile.lock" | "pubspec.lock" => "yaml",
+            "bun.lock" | "composer.lock" | "flake.lock" | "deno.lock" => "json",
+            _ => if code.trim_ascii_start().starts_with(b"{") { "json" } else { "lock" },
+        },
+        _ => ext,
+    }
+    let known = match lower {
+        "httpd.conf" | "apache.conf" | "apache2.conf" => "Apache Conf",
+        // For an extension that several grammars claim, the last one wins:
+        // `.h` would be Objective-C. Others belong to a different language in
+        // the first set (`.s`: R, `.sass`: Haml, `.fish`: bash).
+        _ => match ext { "h" => "C++", "s" => "ARM Assembly", "sass" => "Sass", "fish" => "Fish", _ => "" },
+    }
+    if known != "" && by_name(hl.pack, known) is .Some(i) { return grammar(.Some(i)) }
+    if by_extension(hl.pack, ext) is .Some(i) { return grammar(.Some(i)) }
+    if by_extension(hl.pack, name) is .Some(i) { return grammar(.Some(i)) }
+    // A first line up to LONG_LINE is matched whole: some patterns need its
+    // end (HTTP's `GET / HTTP/1.1`).
+    let end = line_end(code, 0)
+    while end > 0 && (code[end - 1] == '\n' || code[end - 1] == '\r') { end -= 1 }
+    grammar(by_first_line(hl.pack, lossy(code[..floor_char(code, if end < LONG_LINE { end } else { LONG_LINE })])))
+}
+
+/// The grammar of a kernel language or a fence info string, such as
+/// `python`, `ipython3`, `console` or `{r, echo=FALSE}`. None: plain text.
+pub fn token_grammar(hl: Highlighter, lang: str) -> Option<Grammar> {
+    let lang = lang.trim()
+    // MyST: "{code-cell} ipython3".
+    if lang.starts_with("{code-cell}") { lang = lang[11..].trim() }
+    let from: u64 = 0
+    while from < lang.len() && (lang.byte(from) == '{' || lang.byte(from) == '}' || lang.byte(from) == '.') { from += 1 }
+    let to = from
+    while to < lang.len() && lang.byte(to) != ',' && lang.byte(to) != ' ' && lang.byte(to) != '{' && lang.byte(to) != '}' { to += 1 }
+    if to == lang.len() { while to > from && lang.byte(to - 1) == '.' { to -= 1 } }
+    let lang = lower(std.bytes.of_str(lang).view_of()[from..to])
+    let token = match lang {
+        "" | "text" | "plain" | "plaintext" => return .None,
+        "python3" | "py3" | "pycon" => "python",
+        "shell" | "console" | "shell-session" | "terminal" | "bash-session" => "bash",
+        "octave" => "matlab",
+        "fsharp" | "f#" => "fs",
+        _ => if lang.starts_with("ipython") { "python" } else if lang.starts_with("c++") { "c++" } else { lang },
+    }
+    grammar(by_token(hl.pack, token))
+}
+
+/// A highlighted `<pre>`. Unknown languages are plain text.
+pub fn code_block(hl: Highlighter, mut w: Work, mut out: std.bytes.Bytes, code: [u8], lang: str) {
+    out.push_str("<pre class=\"hl\"><code>")
+    if token_grammar(hl, lang) is .Some(g) {
+        // Jupyter's Python cells are IPython, with magics.
+        if syntax_name(hl.pack, g.syntax) == "Python" { ipython(hl, mut w, mut out, code, g) } else { highlight(hl, mut w, mut out, code, g) }
+    } else {
+        escape_into(mut out, code)
+    }
+    out.push_str("</code></pre>")
+}
+
+/// All of `code`, highlighted. Long lines are plain text.
+pub fn highlight(hl: Highlighter, mut w: Work, mut out: std.bytes.Bytes, code: [u8], g: Grammar) {
+    let from = out.len()
+    let marks: Vec<Mark> = []
+    let st = start(hl, g)
+    if run(hl, mut w, mut out, code, mut st, g, false, .Colour, mut marks) is .Failed {
+        out.truncate(from)
+        escape_into(mut out, code)
+    }
+}
+
+/// Python with IPython magics. A cell magic on the first line (`%%bash`,
+/// `%%html`, `%%writefile x.sql`, …) sets the language of the rest of the
+/// cell. Line magics and `!` shell lines are handled in `run`.
+priv fn ipython(hl: Highlighter, mut w: Work, mut out: std.bytes.Bytes, code: [u8], python: Grammar) {
+    let python = Grammar { ipython: true, ..python }
+    if !code.starts_with(b"%%") { return highlight(hl, mut w, mut out, code, python) }
+    let end = find_byte(code, 2, '\n')
+    let name_end: u64 = 2
+    while name_end < end && !std.bytes.is_space(code[name_end]) { name_end += 1 }
+    let words = lossy(code[name_end..end]).split_whitespace()
+    let first = if words.len() > 0 { words[0] } else { "" }
+    let name = lossy(code[2..name_end])
+    let token = match name {
+        "bash" | "sh" | "system" => "bash",
+        "script" => first,
+        "html" | "HTML" => "html",
+        "javascript" | "js" => "js",
+        "sql" => "sql",
+        "latex" => "latex",
+        "markdown" => "markdown",
+        "svg" => "xml",
+        "R" => "r",
+        "ruby" => "ruby",
+        "perl" => "perl",
+        // The file's extension names the language.
+        "writefile" | "file" => {
+            let parts = first.split(".")
+            parts[parts.len() - 1].clone()
+        },
+        // %%time, %%timeit, %%capture, … run Python.
+        _ => "python",
+    }
+    out.push_str("<span class=\"k\">%%")
+    escape_into(mut out, code[2..name_end])
+    out.push_str("</span>")
+    escape_into(mut out, code[name_end..end])
+    if end == code.len() { return }
+    out.push_byte('\n')
+    let body = code[end + 1..]
+    if token == "python" { return highlight(hl, mut w, mut out, body, python) }
+    if token_grammar(hl, token) is .Some(g) { highlight(hl, mut w, mut out, body, g) } else { escape_into(mut out, body) }
+}
+
+/// The run at a mark: the length of its HTML so far, and its state.
+priv struct Mark { html: u64, state: State }
+
+/// What `run` does at each mark: nothing, keep it in `marks`, or stop when
+/// its state is the same as in `marks`.
+priv enum Mode { Colour, Keep, Meet }
+
+priv enum Ran { Failed, Done, Met(u64) }
+
+/// Writes text runs; neighbours with the same class share one span.
+priv struct Spans { open: u8 }
+
+@inline
+priv fn Spans.push(mut s: Spans, mut out: std.bytes.Bytes, text: [u8], class: u8) {
+    if text.len() == 0 { return }
+    if class != s.open {
+        if s.open != 0 { out.push_str("</span>") }
+        if class != 0 {
+            out.push_str("<span class=\"")
+            out.push_byte(class)
+            out.push_str("\">")
+        }
+        s.open = class
+    }
+    escape_into(mut out, text)
+}
+
+priv fn Spans.close(mut s: Spans, mut out: std.bytes.Bytes) {
+    if s.open != 0 { out.push_str("</span>") }
+    s.open = 0
+}
+
+/// Highlights `code`, whole lines, from `st` into `out`. Every `MARK` lines
+/// it closes its spans and handles a mark. `continued`: the line before
+/// `code` ends in `\`.
+///
+/// IPython: `%magic` and `!shell` lines count only at top level, so a `%`
+/// inside a multi-line string stays part of the string.
+priv fn run(
+    hl: Highlighter, mut w: Work, mut out: std.bytes.Bytes, code: [u8], mut st: State, g: Grammar, continued: bool, mode: Mode,
+    mut marks: Vec<Mark>,
+) -> Ran {
+    let spans = Spans { open: 0 }
+    let runs: Vec<Run> = []
+    let after_backslash = continued
+    let at: u64 = 0
+    let n: u64 = 0
+    while at < code.len() {
+        let end = line_end(code, at)
+        let line = code[at..end]
+        at = end
+        if n > 0 && n % MARK == 0 {
+            spans.close(mut out)
+            match mode {
+                .Colour => (),
+                .Keep => marks.push(Mark { html: out.len(), state: st.clone() }),
+                .Meet => {
+                    let mark = n / MARK - 1
+                    if mark < marks.len() && marks[mark].state == st { return .Met(marks[mark].html) }
+                },
+            }
+        }
+        n += 1
+        if line.len() > LONG_LINE {
+            // Plain, but the parser goes over it. A magic is no Python.
+            spans.push(mut out, line, 0)
+            let magic = g.ipython && !after_backslash && st.scopes.len() <= 1 && magic_parts(line) is .Some(_)
+            after_backslash = line.trim_ascii_end().ends_with(b"\\")
+            if at < code.len() && !parse_line(hl.pack, hl.table, mut w, mut st, if magic || line.len() > LONG_PARSE { EMPTY_LINE[..] } else { line }, mut runs) { return .Failed }
+            continue
+        }
+        // After a `\` line continuation, a leading `%` is the modulo operator.
+        let backslash = line.trim_ascii_end().ends_with(b"\\")
+        if g.ipython && !after_backslash && st.scopes.len() <= 1 && magic_line(hl, mut w, mut spans, mut out, line) {
+            after_backslash = backslash
+            // The Python parser sees an empty line instead, so its state
+            // stays right for the lines after.
+            if !parse_line(hl.pack, hl.table, mut w, mut st, b"\n", mut runs) { return .Failed }
+            continue
+        }
+        after_backslash = backslash
+        if !parse_line(hl.pack, hl.table, mut w, mut st, line, mut runs) { return .Failed }
+        let from: u64 = 0
+        for r in runs {
+            spans.push(mut out, line[from..r.end], r.class)
+            from = r.end
+        }
+    }
+    spans.close(mut out)
+    .Done
+}
+
+/// An IPython magic, shell, or help line: where its assignment target and
+/// its command start.
+priv fn magic_parts(line: [u8]) -> Option<(u64, u64)> {
+    let body = trimmed_start(line)
+    let command = body
+    // Optional assignment: `name =` or `a, b =`, but not `==`.
+    let eq = find_byte(line, body, '=')
+    if eq < line.len() && !is_blank(line[body..eq]) {
+        let name = line[body..eq].all { c => is_word(c) || c == ',' || c == ' ' }
+        let rest = eq + 1 + trimmed_start(line[eq + 1..])
+        if name && rest < line.len() && (line[rest] == '!' || line[rest] == '%') { command = rest }
+    }
+    let magic = command < line.len() && (line[command] == '!' || line[command] == '%' || line[command] == '?')
+    if magic || help_suffix(line[command..]) is .Some(_) { .Some((body, command)) } else { .None }
+}
+
+/// An object name followed by `?` or `??` and optional white space: where
+/// the name and the marks end.
+priv fn help_suffix(command: [u8]) -> Option<(u64, u64)> {
+    let marks = trimmed_end(command)
+    if marks == 0 || command[marks - 1] != '?' { return .None }
+    let name = marks - 1
+    if name > 0 && command[name - 1] == '?' { name -= 1 }
+    let fresh = true
+    for c in command[..name] {
+        if fresh && (!is_word(c) || std.text.is_ascii_digit(c)) { return .None }
+        fresh = c == '.'
+        if !fresh && !is_word(c) { return .None }
+    }
+    if fresh { .None } else { .Some((name, marks)) }
+}
+
+/// Writes an IPython line magic (`%matplotlib inline`, `x = %timeit f()`),
+/// shell line (`!pip install x`, `files = !ls`) or help line.
+priv fn magic_line(hl: Highlighter, mut w: Work, mut spans: Spans, mut out: std.bytes.Bytes, line: [u8]) -> bool {
+    let Some((_, at)) = magic_parts(line) else { return false }
+    spans.push(mut out, line[..at], 0)
+    let command = line[at..]
+    if help_suffix(command) is .Some((name, marks)) {
+        spans.close(mut out)
+        one_line(hl, mut w, mut out, command[..name], "python")
+        spans.push(mut out, command[name..marks], 'k')
+        spans.push(mut out, command[marks..], 0)
+        return true
+    }
+    let sigil: u64 = 1
+    let lang = ""
+    if command[0] == '!' || command[0] == '?' {
+        while sigil < command.len() && command[sigil] == command[0] { sigil += 1 }
+        lang = if command[0] == '!' { "bash" } else { "python" }
+    } else {
+        while sigil < command.len() && !std.bytes.is_space(command[sigil]) { sigil += 1 }
+        lang = match lossy(command[1..sigil]) { "time" | "timeit" | "prun" => "python", _ => "" }
+    }
+    spans.push(mut out, command[..sigil], 'k')
+    if lang == "" {
+        spans.push(mut out, command[sigil..], 0)
+    } else {
+        spans.close(mut out)
+        one_line(hl, mut w, mut out, command[sigil..], lang)
+    }
+    true
+}
+
+priv fn one_line(hl: Highlighter, mut w: Work, mut out: std.bytes.Bytes, code: [u8], token: str) {
+    if grammar(by_token(hl.pack, token)) is .Some(g) { highlight(hl, mut w, mut out, code, g) } else { escape_into(mut out, code) }
+}
+
+/// One block of highlighted HTML.
+pub struct Block {
+    html: std.bytes.Bytes,
+    /// Rows the block shows, for its estimated height.
+    rows: u64,
+    /// New source lines that start in this block.
+    lines: u64,
+    kind: Kind,
+}
+
+@derive(Copy, Eq)
+pub enum Kind {
+    Code,
+    /// Part of a line longer than `LONG_LINE`: plain text that wraps.
+    Long,
+    /// A note to the reader: the colours end here (`COLOURS`).
+    Note,
+}
+
+@derive(Copy)
+priv struct Range { from: u64, to: u64 }
+
+/// Highlights a text in blocks, in order, and carries the parser state from
+/// block to block.
+///
+/// The first block is done at once. After it, blocks come in waves: each
+/// block of a wave is highlighted in parallel from a guess, the real state at
+/// the start of the wave. Then, in order, each guess is checked against the
+/// real state at the block's start. A wrong guess is done again from the real
+/// state, but only until the two runs meet at a mark (every `MARK` lines);
+/// from there on the guessed run is right. So the colours are the same as one
+/// serial pass.
+///
+/// Blocks are cut at lines that look like top level, after a blank line if
+/// possible, so that most guesses are right: in a file inside one open block
+/// (`namespace x {`), each such line is at the same depth.
+pub struct Engine {
+    /// None: plain text (no grammar, or the grammar failed).
+    grammar: Option<Grammar>,
+    ansi: Ansi,
+    is_ansi: bool,
+    /// Bytes done.
+    pos: u64,
+    /// Parser state at `pos`, with a grammar.
+    state: State,
+    /// The long line that `pos` is in, while its blocks come.
+    long: Option<Range>,
+    /// A long line whose text is out but that the parser has not seen.
+    unparsed: Option<Range>,
+    done: Vec<Block>,
+    sent: u64,
+    work: Work,
+}
+
+/// A block highlighted from a guessed start state.
+priv struct Spec { html: std.bytes.Bytes, marks: Vec<Mark>, end: State, own: Table }
+
+pub fn Engine.new(hl: Highlighter, g: Option<Grammar>, is_ansi: bool) -> Engine {
+    Engine {
+        grammar: g, ansi: Ansi.new(), is_ansi, pos: 0, state: if g is .Some(k) { start(hl, k) } else { State.new(0) }, long: .None, unparsed: .None,
+        done: [], sent: 0, work: Work.new(hl.pack),
+    }
+}
+
+/// The next block. The caller must not ask for it again.
+pub fn Engine.next(mut e: Engine, mut hl: Highlighter, text: [u8]) -> Option<Block> needs { std.tasks.Tasks } {
+    if e.sent == e.done.len() {
+        e.done.clear()
+        e.sent = 0
+        if e.pos < text.len() { e.fill(mut hl, text) }
+        e.done.reverse()
+    }
+    try { .Some(e.done.pop()?) } catch { std.NotFound { .. } => .None }
+}
+
+priv fn Engine.plain(mut e: Engine, text: [u8], from: u64) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(text.len() + 64)
+    if e.is_ansi { e.ansi.render(mut out, text, from < COLOURS) } else { escape_into(mut out, text) }
+    out
+}
+
+priv fn Engine.fill(mut e: Engine, mut hl: Highlighter, text: [u8]) needs { std.tasks.Tasks } {
+    // The state after a long line matters only if colours go on after it.
+    if e.unparsed is .Some(line) {
+        if line.to < COLOURS { e.parse_long(hl, text, line) }
+        e.unparsed = .None
+    }
+    // Checked before long lines too: a run of them must not keep the parser
+    // busy past the limit.
+    if e.long is .None && e.grammar is .Some(_) && e.pos >= COLOURS {
+        e.grammar = .None
+        let html = std.bytes.Bytes.new()
+        html.push_str("Colours end here, after ${COLOURS >> 20} MB: more would take too much memory. The rest is plain text.")
+        e.done.push(Block { html: move html, rows: 2, lines: 0, kind: .Note })
+    }
+    if e.long is .Some(_) || line_end(text, e.pos) - e.pos > LONG_LINE { return e.long_line(text) }
+    let first = e.pos == 0
+    let count = if first { 1 } else { WAVE }
+    let ranges: Vec<Range> = []
+    let at = e.pos
+    // Colours stop at the end of the line that `COLOURS` falls in.
+    let limit = if e.grammar is .Some(_) && COLOURS < text.len() { line_end(text, COLOURS - 1) } else { text.len() }
+    while ranges.len() < count && at < limit && line_end(text, at) - at <= LONG_LINE {
+        let end = if at == 0 { first_cut(text, FIRST) } else { cut(text, at, CHUNK) }
+        if end > limit { end = limit }
+        ranges.push(Range { from: at, to: end })
+        at = end
+    }
+    let htmls: Vec<std.bytes.Bytes> = []
+    if e.grammar is .Some(g) {
+        if !e.wave(mut hl, text, ranges, g, mut htmls) {
+            htmls.clear()
+            e.grammar = .None
+        }
+    }
+    if htmls.len() == 0 { for r in ranges { htmls.push(e.plain(text[r.from..r.to], r.from)) } }
+    let i: u64 = 0
+    for html in move htmls {
+        let lines = rows(text[ranges[i].from..ranges[i].to])
+        e.done.push(Block { html: move html, rows: lines, lines, kind: .Code })
+        i += 1
+    }
+    e.pos = at
+}
+
+/// One block of a line too long to highlight: plain text. One block per
+/// call, so that a huge line is not held twice (text and HTML). The parser
+/// goes over the line later (`parse_long`), so its text shows first.
+priv fn Engine.long_line(mut e: Engine, text: [u8]) {
+    let line = e.long ?? Range { from: e.pos, to: line_end(text, e.pos) }
+    let end = if line.to < e.pos + CHUNK { line.to } else { floor_char(text, e.pos + CHUNK) }
+    let html = e.plain(text[e.pos..end], e.pos)
+    e.done.push(Block { html: move html, rows: (end - e.pos + WRAP - 1) / WRAP, lines: if e.pos == line.from { 1 } else { 0 }, kind: .Long })
+    e.pos = end
+    e.long = if end < line.to { .Some(line) } else { .None }
+    // With nothing after it, the state after the line is not needed.
+    if end == line.to && line.to < text.len() { e.unparsed = .Some(line) }
+}
+
+/// Runs the parser over a long line whose text is out, so that the lines
+/// after it get the right colours (a string or comment may go on after it). A
+/// line over `LONG_PARSE` bytes counts as an empty line instead: one line
+/// cannot be split, and it may cost seconds. IPython: a magic or shell line
+/// counts as an empty line, as in `run`.
+priv fn Engine.parse_long(mut e: Engine, hl: Highlighter, text: [u8], line: Range) {
+    let Some(g) = e.grammar else { return }
+    let source = text[line.from..line.to]
+    let magic = g.ipython && !after_continuation(text, line.from) && e.state.scopes.len() <= 1 && magic_parts(source) is .Some(_)
+    let runs: Vec<Run> = []
+    if !parse_line(hl.pack, hl.table, mut e.work, mut e.state, if magic || source.len() > LONG_PARSE { EMPTY_LINE[..] } else { source }, mut runs) {
+        e.grammar = .None
+    }
+}
+
+/// Highlights `ranges` of `text`, which follow each other. False: the grammar
+/// failed. When a guess is wrong and its fix never meets the guessed run, the
+/// block costs a serial pass; the next blocks are still checked, as their
+/// real start state may match the guess.
+priv fn Engine.wave(mut e: Engine, mut hl: Highlighter, text: [u8], ranges: Vec<Range>, g: Grammar, mut htmls: Vec<std.bytes.Bytes>) -> bool needs { std.tasks.Tasks } {
+    if ranges.len() == 1 {
+        let r = ranges[0]
+        let html = std.bytes.Bytes.with_capacity((r.to - r.from) * 2)
+        let none: Vec<Mark> = []
+        if run(hl, mut e.work, mut html, text[r.from..r.to], mut e.state, g, g.ipython && after_continuation(text, r.from), .Colour, mut none) is .Failed { return false }
+        htmls.push(move html)
+    } else {
+        // Blocks share what the parser has loaded so far.
+        let own = std.mem.replace(mut e.work.own, Table.new(hl.pack))
+        hl.table.merge(move own)
+        let guess = e.state.clone()
+        let specs = {
+            let view_hl: view Highlighter = hl
+            std.tasks.par_map_dynamic(ranges.view_of(), 1, { r => speculate(view_hl, text, r, guess, g) })
+        }
+        let i: u64 = 0
+        for spec in move specs {
+            let Some(s) = spec else { return false }
+            let r = ranges[i]
+            i += 1
+            let Spec { html, marks, end, own } = s
+            hl.table.merge(move own)
+            if e.state == guess {
+                htmls.push(move html)
+                e.state = move end
+                continue
+            }
+            // Highlight from the real state until both runs have the same
+            // state at a mark, then take the rest from the guessed run. Marks
+            // fall on the same lines in both runs.
+            let real = std.bytes.Bytes.with_capacity(html.len())
+            match run(hl, mut e.work, mut real, text[r.from..r.to], mut e.state, g, g.ipython && after_continuation(text, r.from), .Meet, mut marks) {
+                .Failed => return false,
+                .Done => (),
+                .Met(at) => {
+                    real.push_bytes(html.view_of()[at..])
+                    e.state = move end
+                },
+            }
+            htmls.push(move real)
+        }
+    }
+    true
+}
+
+priv fn speculate(hl: Highlighter, text: [u8], r: Range, guess: State, g: Grammar) -> Option<Spec> {
+    let w = Work.new(hl.pack)
+    let html = std.bytes.Bytes.with_capacity((r.to - r.from) * 2)
+    let marks: Vec<Mark> = []
+    let st = guess.clone()
+    if run(hl, mut w, mut html, text[r.from..r.to], mut st, g, g.ipython && after_continuation(text, r.from), .Keep, mut marks) is .Failed { return .None }
+    let Work { own, .. } = w
+    .Some(Spec { html: move html, marks: move marks, end: move st, own: move own })
+}
+
+/// Whether the line before `at` ends in `\`.
+priv fn after_continuation(text: [u8], at: u64) -> bool {
+    let end = if at > 0 && text[at - 1] == '\n' { at - 1 } else { at }
+    let from = end
+    while from > 0 && text[from - 1] != '\n' { from -= 1 }
+    text[from..end].trim_ascii_end().ends_with(b"\\")
+}
+
+priv fn rows(text: [u8]) -> u64 { text.count_byte('\n') + if text.ends_with(b"\n") { 0 } else { 1 } }
+
+/// End of a block that starts at `from` (not a long line): at least `size`
+/// bytes, then the next line that looks like top level (it starts with
+/// neither white space nor a closing bracket), best after a blank line;
+/// failing that, after `size * 1.5` bytes. Stops before a long line.
+priv fn cut(text: [u8], from: u64, size: u64) -> u64 {
+    let pos = from
+    let blank = false
+    let top_line: Option<u64> = .None
+    while pos < text.len() {
+        let end = line_end(text, pos)
+        if pos > from {
+            if end - pos > LONG_LINE { return pos }
+            if pos - from >= size {
+                let top = looks_top(text[pos])
+                if top && blank { return pos }
+                if top && top_line is .None { top_line = .Some(pos) }
+                if pos - from >= size + size / 2 { return top_line ?? pos }
+            }
+        }
+        blank = is_blank(text[pos..end])
+        pos = end
+    }
+    text.len()
+}
+
+/// End of the first block: the first line that looks like top level after
+/// `FIRST_LINES` lines, so that the first wave guesses from a state that later
+/// blocks often share; or after `size` bytes. Stops before a long line.
+priv fn first_cut(text: [u8], size: u64) -> u64 {
+    let pos: u64 = 0
+    let n: u64 = 0
+    while pos < text.len() && pos < size {
+        let end = line_end(text, pos)
+        if n > 0 && (end - pos > LONG_LINE || n >= FIRST_LINES && looks_top(text[pos])) { break }
+        pos = end
+        n += 1
+    }
+    pos
+}
+
+/// Neither white space nor a closing bracket.
+priv fn looks_top(c: u8) -> bool { !std.bytes.is_space(c) && c != '}' && c != ')' && c != ']' }

@@ -1,0 +1,224 @@
+/// ANSI SGR escape codes (kernel tracebacks, coloured output) to HTML spans.
+/// Carriage returns write over the line, so progress bars show their last
+/// state.
+namespace peek
+
+@derive(Copy, Eq)
+priv enum Colour { Default, Basic(u8), Rgb(u8, u8, u8) }
+
+@derive(Copy, Eq)
+priv struct Style { fg: Colour, bg: Colour, bold: bool, faint: bool, italic: bool, underline: bool }
+
+priv fn plain_style() -> Style { Style { fg: .Default, bg: .Default, bold: false, faint: false, italic: false, underline: false } }
+
+priv fn Style.open_tag(s: Style, mut out: std.bytes.Bytes) {
+    let classes: Vec<str> = []
+    if s.fg is .Basic(n) { classes.push("ansi-fg-$n") }
+    if s.bg is .Basic(n) { classes.push("ansi-bg-$n") }
+    if s.bold { classes.push("ansi-bold") }
+    if s.faint { classes.push("ansi-faint") }
+    if s.italic { classes.push("ansi-italic") }
+    if s.underline { classes.push("ansi-underline") }
+    out.push_str("<span")
+    for i in 0..classes.len() {
+        out.push_str(if i == 0 { " class=\"" } else { " " })
+        out.push_str(classes[i])
+    }
+    if classes.len() > 0 { out.push_byte('"') }
+    if s.fg is .Rgb(_, _, _) || s.bg is .Rgb(_, _, _) {
+        out.push_str(" style=\"")
+        push_rgb(mut out, "color", s.fg)
+        push_rgb(mut out, "background-color", s.bg)
+        out.push_byte('"')
+    }
+    out.push_byte('>')
+}
+
+priv fn push_rgb(mut out: std.bytes.Bytes, property: str, c: Colour) {
+    if c is .Rgb(r, g, b) {
+        out.push_str("$property:#")
+        for v in [r, g, b] { out.push_hex(v.to_u64(), 2, std.enc.Case.Lower) }
+        out.push_byte(';')
+    }
+}
+
+priv fn Style.apply(mut s: Style, params: Vec<u64>) {
+    if params.len() == 0 { s = plain_style() }
+    let i: u64 = 0
+    while i < params.len() {
+        let p = params[i]
+        if p == 0 { s = plain_style() }
+        else if p == 1 { s.bold = true }
+        else if p == 2 { s.faint = true }
+        else if p == 3 { s.italic = true }
+        else if p == 4 { s.underline = true }
+        else if p == 22 {
+            s.bold = false
+            s.faint = false
+        }
+        else if p == 23 { s.italic = false }
+        else if p == 24 { s.underline = false }
+        else if p >= 30 && p <= 37 { s.fg = .Basic((p - 30).to_u8()) }
+        else if p == 39 { s.fg = .Default }
+        else if p >= 40 && p <= 47 { s.bg = .Basic((p - 40).to_u8()) }
+        else if p == 49 { s.bg = .Default }
+        else if p >= 90 && p <= 97 { s.fg = .Basic((p - 82).to_u8()) }
+        else if p >= 100 && p <= 107 { s.bg = .Basic((p - 92).to_u8()) }
+        else if p == 38 || p == 48 {
+            // `5;n` (256 colours) or `2;r;g;b`. A value over 255 makes no
+            // colour.
+            let left = params.len() - i - 1
+            let colour = Colour.Default
+            if left >= 2 && params[i + 1] == 5 {
+                if params[i + 2] < 256 { colour = colour_256(params[i + 2]) }
+                i += 2
+            } else if left >= 4 && params[i + 1] == 2 {
+                if params[i + 2] < 256 && params[i + 3] < 256 && params[i + 4] < 256 {
+                    colour = .Rgb(params[i + 2].to_u8(), params[i + 3].to_u8(), params[i + 4].to_u8())
+                }
+                i += 4
+            } else {
+                i += left
+            }
+            if colour != .Default { if p == 38 { s.fg = colour } else { s.bg = colour } }
+        }
+        i += 1
+    }
+}
+
+priv fn colour_256(n: u64) -> Colour {
+    if n < 16 { return .Basic(n.to_u8()) }
+    if n > 231 {
+        let v = (8 + (n - 232) * 10).to_u8()
+        return .Rgb(v, v, v)
+    }
+    let level = [0u8, 95, 135, 175, 215, 255]
+    .Rgb(level[(n - 16) / 36], level[(n - 16) / 6 % 6], level[(n - 16) % 6])
+}
+
+@derive(Copy, Eq)
+priv enum Escape { Text, Start, Csi, LongCsi }
+
+/// Styles and escape codes can carry on in the next block.
+pub struct Ansi { priv style: Style, priv escape: Escape, priv params: Vec<u8> }
+
+pub fn Ansi.new() -> Ansi { Ansi { style: plain_style(), escape: .Text, params: [] } }
+
+pub fn ansi_html(mut out: std.bytes.Bytes, input: [u8]) {
+    let a = Ansi.new()
+    a.render(mut out, input, true)
+}
+
+pub fn Ansi.render(mut a: Ansi, mut out: std.bytes.Bytes, input: [u8], colours: bool) {
+    if carriage_returns(input) is .Some(t) { a.write(mut out, t, colours) } else { a.write(mut out, input, colours) }
+}
+
+priv fn Ansi.write(mut a: Ansi, mut out: std.bytes.Bytes, text: [u8], colours: bool) {
+    let style = if colours { a.style } else { plain_style() }
+    let open = false
+    // The text not yet written: from here, if in `Text`.
+    let from: u64 = 0
+    for i in 0..text.len() {
+        let c = text[i]
+        match a.escape {
+            .Text => if c == '\x1b' {
+                write_run(mut out, text[from..i], style, mut open)
+                a.escape = .Start
+            },
+            .Start => {
+                a.escape = if c == '[' { .Csi } else { .Text }
+                // The character after a lone ESC is dropped, all its bytes.
+                from = i + 1
+                while from < text.len() && c >= 0xC0 && text[from] & 0xC0 == 0x80 { from += 1 }
+            },
+            .Csi | .LongCsi => if c >= '@' && c <= '~' {
+                if c == 'm' && colours && a.escape == .Csi {
+                    let next = style
+                    next.apply(params(a.params))
+                    if next != style {
+                        if open { out.push_str("</span>") }
+                        open = false
+                        style = next
+                    }
+                }
+                a.params.clear()
+                a.escape = .Text
+                from = i + 1
+            } else if a.params.len() < 128 { a.params.push(c) } else { a.escape = .LongCsi },
+        }
+    }
+    if a.escape == .Text && from < text.len() { write_run(mut out, text[from..], style, mut open) }
+    if open { out.push_str("</span>") }
+    a.style = style
+}
+
+priv fn write_run(mut out: std.bytes.Bytes, text: [u8], style: Style, mut open: bool) {
+    if text.len() == 0 { return }
+    if !open && style != plain_style() {
+        style.open_tag(mut out)
+        open = true
+    }
+    escape_into(mut out, text)
+}
+
+/// The numbers between `;` or `:`. Parts that are not a number are skipped.
+priv fn params(text: Vec<u8>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let value: Option<u64> = .None
+    let good = true
+    for i in 0..text.len() + 1 {
+        let c: u8 = if i < text.len() { text[i] } else { ';' }
+        if c == ';' || c == ':' {
+            if good && value is .Some(v) { out.push(v) }
+            value = .None
+            good = true
+        } else if c >= '0' && c <= '9' && good {
+            let v = (value ?? 0) * 10 + (c - '0').to_u64()
+            value = .Some(v)
+            good = v <= 65535
+        } else {
+            good = false
+        }
+    }
+    out
+}
+
+/// Text after carriage returns, as a terminal shows it: on each line, only
+/// the text after the last `\r` is left (progress bars). The escape codes of
+/// the text that is written over still apply, so they are kept. None: no
+/// change.
+pub fn carriage_returns(s: [u8]) -> Option<std.bytes.Bytes> {
+    // CRLF line ends write over nothing (the HTML parser makes them LF).
+    let any = false
+    for i in 0..s.len() { if s[i] == '\r' && (i + 1 == s.len() || s[i + 1] != '\n') {
+        any = true
+        break
+    } }
+    if !any { return .None }
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let at: u64 = 0
+    loop {
+        let end = find_byte(s, at, '\n')
+        let stop = if end > at && s[end - 1] == '\r' { end - 1 } else { end }
+        let line = s[at..stop]
+        let last = if line.rfind_byte('\r') is .Some(i) { i + 1 } else { 0 }
+        keep_escapes(mut out, line[..last])
+        out.push_bytes(line[last..])
+        if end == s.len() { break }
+        out.push_byte('\n')
+        at = end + 1
+    }
+    .Some(move out)
+}
+
+/// The `ESC [ … final` sequences in `text`, in order.
+priv fn keep_escapes(mut out: std.bytes.Bytes, text: [u8]) {
+    let from: u64 = 0
+    while find(text, b"\x1b[", from) is .Some(at) {
+        let end = at + 2
+        while end < text.len() && !(text[end] >= '@' && text[end] <= '~') { end += 1 }
+        if end < text.len() { end += 1 }
+        out.push_bytes(text[at..end])
+        from = end
+    }
+}

@@ -1,0 +1,744 @@
+/// Markdown inside a paragraph, heading or table cell: emphasis, code, links,
+/// images, math, footnotes and raw HTML.
+///
+/// Three passes: `Inlines.scan` cuts the text into pieces and pairs brackets,
+/// `Inlines.emphasis` pairs the `*`, `_` and `~` runs, `Inlines.write` writes
+/// the HTML.
+namespace peek
+
+@derive(Copy, Eq)
+priv enum PieceKind {
+    Text,
+    /// Text that is not in the source, such as an entity.
+    Other,
+    Code,
+    Math,
+    DisplayMath,
+    Html,
+    SoftBreak,
+    HardBreak,
+    /// `*`, `_` or `~`.
+    Marks,
+    /// A bracket; text unless a link or image starts here.
+    Bracket,
+    Link,
+    Image,
+    /// The end of the link or image `Piece.from`.
+    End,
+    Note,
+}
+
+priv struct Piece {
+    kind: PieceKind,
+    from: u64,
+    to: u64,
+    /// The text of the piece, or the URL of a link or image.
+    text: str,
+    title: str,
+    /// Marks: which, how many are left as text, and whether they may open or
+    /// close.
+    mark: u8,
+    left: u64,
+    opens: bool,
+    closes: bool,
+    /// Marks: tags that end and start here (1, 2, or 3 for `~`), in order.
+    ended: Vec<u8>,
+    begun: Vec<u8>,
+}
+
+/// An open bracket.
+@derive(Copy)
+priv struct Open { piece: u64, image: bool, active: bool }
+
+/// A `$`. `next`: the next one at the same depth of braces.
+@derive(Copy)
+priv struct Dollar { at: u64, opens: bool, closes: bool, depth: u8, next: u64 }
+priv const NONE_LEFT: u64 = 0xFFFFFFFFFFFF
+
+/// A run of marks that may still open.
+@derive(Copy)
+priv struct Opener { piece: u64, count: u64, run: u64, mark: u8, both: bool }
+
+priv struct Inlines {
+    pieces: Vec<Piece>,
+    opens: Vec<Open>,
+    /// The brackets below this index are not active.
+    disabled: u64,
+    dollars: Vec<Dollar>,
+    /// Lengths of backtick runs that have no partner after here.
+    lonely: Vec<u64>,
+    /// No comment, CDATA section or declaration ends after here.
+    no_comment: bool,
+    no_cdata: bool,
+    no_declaration: bool,
+    no_instruction: bool,
+}
+
+/// Numbers of the footnotes, in the order they are first seen.
+pub struct Notes { numbers: Map<str, u64> }
+
+pub fn Notes.number(mut n: Notes, name: str) -> u64 {
+    if n.numbers.lookup(name) is .Some(i) { return i }
+    let i = n.numbers.len() + 1
+    let _ = n.numbers.ensure(name.clone(), i)
+    i
+}
+
+priv fn piece(kind: PieceKind, from: u64, to: u64) -> Piece {
+    Piece { kind, from, to, text: "", title: "", mark: 0, left: 0, opens: false, closes: false, ended: [], begun: [] }
+}
+
+/// Writes `text` as HTML. `d`: for its links and footnotes.
+pub fn inline(mut out: std.bytes.Bytes, d: Document, mut notes: Notes, text: [u8], mut found: Found, base: str, attachments: std.json.Value) {
+    let i = Inlines {
+        pieces: [], opens: [], disabled: 0, dollars: dollars(text), lonely: [], no_comment: false, no_cdata: false, no_declaration: false,
+        no_instruction: false,
+    }
+    i.scan(d, text)
+    i.emphasis()
+    i.write(mut out, mut notes, text, mut found, base, attachments)
+}
+
+priv fn Inlines.text(mut p: Inlines, from: u64, to: u64) { if to > from { p.pieces.push(piece(.Text, from, to)) } }
+
+priv fn Inlines.scan(mut p: Inlines, d: Document, s: [u8]) {
+    let end = s.trim_ascii_end().len()
+    let i = trimmed_start(s)
+    // Text from here on is not in a piece yet.
+    let from = i
+    let dollar: u64 = 0
+    while i < end {
+        match s[i] {
+            '\n' => {
+                let stop = i
+                while stop > from && is_blank_byte(s[stop - 1]) { stop -= 1 }
+                p.text(from, stop)
+                p.pieces.push(piece(if i - stop >= 2 { .HardBreak } else { .SoftBreak }, i, i + 1))
+                i += 1
+                while i < end && is_blank_byte(s[i]) { i += 1 }
+                from = i
+            },
+            '\\' => {
+                if i + 1 < end && s[i + 1] == '\n' {
+                    p.text(from, i)
+                    p.pieces.push(piece(.HardBreak, i, i + 2))
+                    i += 2
+                    while i < end && is_blank_byte(s[i]) { i += 1 }
+                    from = i
+                } else if i + 1 < end && is_ascii_mark(s[i + 1]) {
+                    p.text(from, i)
+                    from = i + 1
+                    i += 2
+                } else { i += 1 }
+            },
+            '`' => {
+                let n = repeats(s, i)
+                if p.partner(s, i + n, n) is .Some(close) {
+                    p.text(from, i)
+                    let code = piece(.Code, i, close + n)
+                    code.text = code_text(s[i + n..close])
+                    p.pieces.push(move code)
+                    i = close + n
+                    from = i
+                } else { i += n }
+            },
+            '$' => {
+                while p.dollars[dollar].at < i { dollar += 1 }
+                if p.math(dollar) is .Some(m) {
+                    p.text(from, i)
+                    let math = piece(if m.display { .DisplayMath } else { .Math }, i, m.end)
+                    math.text = lossy(s[m.from..m.to])
+                    p.pieces.push(move math)
+                    i = m.end
+                    from = i
+                } else { i += 1 }
+            },
+            '*' | '_' | '~' => {
+                let n = repeats(s, i)
+                let opens = may_open(s, i, n)
+                let closes = may_close(s, i, n)
+                if (opens || closes) && (s[i] != '~' || n <= 2) {
+                    p.text(from, i)
+                    let marks = piece(.Marks, i, i + n)
+                    marks.mark = s[i]
+                    marks.left = n
+                    marks.opens = opens
+                    marks.closes = closes
+                    p.pieces.push(move marks)
+                    from = i + n
+                }
+                i += n
+            },
+            '<' => {
+                if auto_link(s[..end], i) is .Some(a) {
+                    p.text(from, i)
+                    let link = piece(.Link, i, a.end)
+                    link.text = if a.mail { "mailto:${lossy(s[i + 1..a.end - 1])}" } else { lossy(s[i + 1..a.end - 1]) }
+                    let at = p.pieces.len()
+                    p.pieces.push(move link)
+                    p.text(i + 1, a.end - 1)
+                    p.pieces.push(piece(.End, at, at))
+                    i = a.end
+                    from = i
+                } else if p.raw_html(s[..end], i) is .Some(stop) {
+                    p.text(from, i)
+                    p.pieces.push(piece(.Html, i, stop))
+                    i = stop
+                    from = i
+                } else { i += 1 }
+            },
+            '&' => {
+                let value = std.bytes.Bytes.new()
+                if entity(mut value, s[i..end]) is .Some(n) {
+                    p.text(from, i)
+                    let other = piece(.Other, i, i + n)
+                    other.text = value.into_str_lossy()
+                    p.pieces.push(move other)
+                    i += n
+                    from = i
+                } else { i += 1 }
+            },
+            '!' | '[' => {
+                let image = s[i] == '!'
+                if image && !(i + 1 < end && s[i + 1] == '[') { i += 1; continue }
+                p.text(from, i)
+                let n: u64 = if image { 2 } else { 1 }
+                p.opens.push(Open { piece: p.pieces.len(), image, active: true })
+                p.pieces.push(piece(.Bracket, i, i + n))
+                i += n
+                from = i
+            },
+            ']' => {
+                p.text(from, i)
+                from = i
+                if p.close(d, s[..end], i) is .Some(next) {
+                    i = next
+                    from = i
+                } else { i += 1 }
+            },
+            _ => i += 1,
+        }
+    }
+    p.text(from, end)
+}
+
+/// How often the character at `i` repeats.
+priv fn repeats(s: [u8], i: u64) -> u64 {
+    let n = i + 1
+    while n < s.len() && s[n] == s[i] { n += 1 }
+    n - i
+}
+
+/// The next run of exactly `n` backticks.
+priv fn Inlines.partner(mut p: Inlines, s: [u8], at: u64, n: u64) -> Option<u64> {
+    for m in p.lonely { if m == n { return .None } }
+    let i = find_byte(s, at, '`')
+    while i < s.len() {
+        let m = repeats(s, i)
+        if m == n { return .Some(i) }
+        i = find_byte(s, i + m, '`')
+    }
+    p.lonely.push(n)
+    .None
+}
+
+/// Code: line breaks become spaces, and one space at both ends goes away.
+priv fn code_text(s: [u8]) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for c in s { out.push_byte(if c == '\n' { ' ' } else { c }) }
+    let t = out.view_of()
+    let n = t.len()
+    if n > 1 && t[0] == ' ' && t[n - 1] == ' ' && t.count_byte(' ') < n { lossy(t[1..n - 1]) } else { lossy(t) }
+}
+
+/// The letter before `i` or at `i`: a space, a mark (punctuation) or another.
+@derive(Copy, Eq)
+priv enum Near { Space, Mark, Letter }
+
+priv fn near(c: std.text.Char) -> Near {
+    if std.text.is_whitespace(c) { return .Space }
+    let n: u32 = c
+    if n < 128 { return if is_ascii_mark(n.to_u8()) { .Mark } else { .Letter } }
+    if std.text.is_alphanumeric(c) { return .Letter }
+    // The blocks of punctuation and symbols that text uses.
+    let is_mark = n >= 0xA1 && n <= 0xBF && n != 0xAA && n != 0xAD && n != 0xB2 && n != 0xB3 && n != 0xB5 && n != 0xB9 && n != 0xBA && (n < 0xBC || n == 0xBF)
+        || n == 0xD7 || n == 0xF7 || n >= 0x2010 && n <= 0x205E || n >= 0x20A0 && n <= 0x20CF || n >= 0x2190 && n <= 0x2BFF || n >= 0x2E00 && n <= 0x2E7F
+        || n >= 0x3001 && n <= 0x3020 || n >= 0xFE10 && n <= 0xFE6B || n >= 0xFF01 && n <= 0xFF65 || n >= 0x1F000
+    if is_mark { .Mark } else { .Letter }
+}
+
+priv fn before(s: [u8], i: u64) -> Near {
+    let c = s[i - 1]
+    if c < 128 { return if std.bytes.is_space(c) { .Space } else if is_ascii_mark(c) { .Mark } else { .Letter } }
+    let at = i - 1
+    while at > 0 && s[at] & 0xC0 == 0x80 { at -= 1 }
+    after(s, at)
+}
+
+priv fn after(s: [u8], i: u64) -> Near {
+    let c = s[i]
+    if c < 128 { return if std.bytes.is_space(c) { .Space } else if is_ascii_mark(c) { .Mark } else { .Letter } }
+    for c in std.text.chars(lossy(s[i..std.num.min(i + 4, s.len())])) { return near(c) }
+    .Letter
+}
+
+/// Whether a run of marks may start emphasis: CommonMark's flanking rules.
+priv fn may_open(s: [u8], i: u64, n: u64) -> bool {
+    if i + n >= s.len() { return false }
+    let next = after(s, i + n)
+    if next == .Space { return false }
+    if i == 0 { return true }
+    let c = s[i]
+    if c == '*' && next != .Mark || c == '~' && n > 1 { return true }
+    before(s, i) != .Letter
+}
+
+priv fn may_close(s: [u8], i: u64, n: u64) -> bool {
+    if i == 0 { return false }
+    let prev = before(s, i)
+    if prev == .Space { return false }
+    if i + n >= s.len() { return true }
+    if (s[i] == '*' || s[i] == '~' && n > 1) && prev != .Mark { return true }
+    after(s, i + n) != .Letter
+}
+
+/// The `$`s of a text. Math must have the same number of `{` and `}`, so each
+/// gets a number for the braces it is in.
+priv fn dollars(s: [u8]) -> Vec<Dollar> {
+    let all: Vec<Dollar> = []
+    if s.count_byte('$') == 0 { return all }
+    let deepest: u64 = 25
+    let depths: Vec<u8> = []
+    let fresh: u64 = 0
+    let i: u64 = 0
+    while i < s.len() {
+        match s[i] {
+            '\\' => if i + 1 < s.len() && is_ascii_mark(s[i + 1]) { i += 1 },
+            '$' => {
+                let depth: u8 = if depths.len() > deepest { (fresh & 0xFF).to_u8() } else if depths.len() > 0 { depths[depths.len() - 1] } else {
+                    depths.push(255)
+                    255
+                }
+                let opens = i + 1 < s.len() && !std.bytes.is_space(s[i + 1])
+                let closes = i > 0 && !std.bytes.is_space(s[i - 1])
+                all.push(Dollar { at: i, opens, closes, depth, next: NONE_LEFT })
+            },
+            '{' => {
+                if depths.len() > deepest { fresh += 1 } else if depths.len() > 0 {
+                    depths.push((fresh & 0xFF).to_u8())
+                    fresh = if depths.len() > deepest { deepest } else { fresh + 1 }
+                }
+            },
+            '}' => {
+                // A brace without a partner: what comes after it is apart
+                // from what came before.
+                if depths.len() == 1 { depths[0] = if depths[0] == 0 { 255 } else { depths[0] - 1 } } else if depths.len() > deepest {
+                    if fresh <= deepest { depths.truncate(depths.len() - 1) } else { fresh -= 1 }
+                } else if depths.len() > 1 { depths.truncate(depths.len() - 1) }
+            },
+            _ => (),
+        }
+        i += 1
+    }
+    let last: Vec<u64> = Vec.filled(256, NONE_LEFT)
+    let n = all.len()
+    while n > 0 {
+        n -= 1
+        let depth = all[n].depth.to_u64()
+        all[n].next = last[depth]
+        last[depth] = n
+    }
+    all
+}
+
+@derive(Copy)
+priv struct MathSpan { from: u64, to: u64, end: u64, display: bool }
+
+/// Whether dollar `n` has another one right after it.
+priv fn Inlines.doubled(p: Inlines, n: u64) -> bool { n + 1 < p.dollars.len() && p.dollars[n + 1].at == p.dollars[n].at + 1 }
+
+/// The math that starts at dollar `n`.
+priv fn Inlines.math(p: Inlines, n: u64) -> Option<MathSpan> {
+    let open = p.dollars[n]
+    if !open.opens { return .None }
+    let display = p.doubled(n)
+    let close = p.dollars[if display { n + 1 } else { n }].next
+    if close == NONE_LEFT { return .None }
+    let at = p.dollars[close].at
+    if display { return if p.doubled(close) { .Some(MathSpan { from: open.at + 2, to: at, end: at + 2, display }) } else { .None } }
+    if p.dollars[close].closes && at > open.at + 1 { .Some(MathSpan { from: open.at + 1, to: at, end: at + 1, display }) } else { .None }
+}
+
+@derive(Copy)
+priv struct Auto { end: u64, mail: bool }
+
+/// `<https://…>` or `<name@host>`.
+priv fn auto_link(s: [u8], at: u64) -> Option<Auto> {
+    let i = at + 1
+    if i < s.len() && std.text.is_ascii_alpha(s[i]) {
+        while i < s.len() && (std.text.is_ascii_alnum(s[i]) || s[i] == '.' || s[i] == '-' || s[i] == '+') { i += 1 }
+        let size = i - at - 1
+        if i < s.len() && s[i] == ':' && size >= 2 && size <= 32 {
+            while i < s.len() && s[i] > ' ' && s[i] != '<' && s[i] != '>' { i += 1 }
+            return if i < s.len() && s[i] == '>' { .Some(Auto { end: i + 1, mail: false }) } else { .None }
+        }
+    }
+    i = at + 1
+    while i < s.len() && (std.text.is_ascii_alnum(s[i]) || is_ascii_mark(s[i]) && find_byte(b".!#$%&'*+/=?^_`{|}~-", 0, s[i]) < 20) { i += 1 }
+    if i == at + 1 || i >= s.len() || s[i] != '@' { return .None }
+    while true {
+        i += 1
+        let from = i
+        while i < s.len() && (std.text.is_ascii_alnum(s[i]) || s[i] == '-') { i += 1 }
+        if i == from || i - from > 63 || s[from] == '-' || s[i - 1] == '-' || i >= s.len() { return .None }
+        if s[i] == '>' { return .Some(Auto { end: i + 1, mail: true }) }
+        if s[i] != '.' { return .None }
+    }
+    .None
+}
+
+/// The end of the raw HTML that starts at `at`: a tag, comment, instruction,
+/// declaration or CDATA section.
+priv fn Inlines.raw_html(mut p: Inlines, s: [u8], at: u64) -> Option<u64> {
+    let t = s[at..]
+    if t.starts_with(b"<!--") {
+        if p.no_comment { return .None }
+        if t.starts_with(b"<!-->") { return .Some(at + 5) }
+        if t.starts_with(b"<!--->") { return .Some(at + 6) }
+        if find(s, b"-->", at + 4) is .Some(end) { return .Some(end + 3) }
+        p.no_comment = true
+        return .None
+    }
+    if t.starts_with(b"<![CDATA[") {
+        if p.no_cdata { return .None }
+        if find(s, b"]]>", at + 9) is .Some(end) { return .Some(end + 3) }
+        p.no_cdata = true
+        return .None
+    }
+    if t.starts_with(b"<?") {
+        if p.no_instruction { return .None }
+        if find(s, b"?>", at + 2) is .Some(end) { return .Some(end + 2) }
+        p.no_instruction = true
+        return .None
+    }
+    if t.len() > 2 && t[1] == '!' && std.text.is_ascii_alpha(t[2]) {
+        if p.no_declaration { return .None }
+        let end = find_byte(s, at, '>')
+        if end < s.len() { return .Some(end + 1) }
+        p.no_declaration = true
+        return .None
+    }
+    let Some(end) = html_tag(t) else { return .None }
+    .Some(at + end)
+}
+
+/// Handles the `]` at `at`: a link, image or footnote if one ends here.
+/// Returns where the text goes on
+/// after it.
+priv fn Inlines.close(mut p: Inlines, d: Document, s: [u8], at: u64) -> Option<u64> {
+    let next = at + 1
+    if p.opens.len() == 0 { return .None }
+    let open = p.opens[p.opens.len() - 1]
+    p.opens.truncate(p.opens.len() - 1)
+    p.disabled = std.num.min(p.disabled, p.opens.len())
+    if !open.active { return .None }
+    let start = p.pieces[open.piece].to
+    // `[text](url "title")`
+    if next < s.len() && s[next] == '(' {
+        if link_target(s, next + 1) is .Some(t) {
+            p.link(open, move unescaped(s[t.url.from..t.url.to]), move unescaped(s[t.title.from..t.title.to]), at)
+            return .Some(t.end)
+        }
+    }
+    // `[text][label]`, `[label][]` or `[label]`
+    let name: Option<str> = .None
+    let end = next
+    let is_note = false
+    if next < s.len() && s[next] == '[' && !s[next..].starts_with(b"[]") && !is_note_label(s, next + 1) && label(s, next + 1, true) is .Some(l) {
+        name = .Some(l.text)
+        end = l.end
+    } else {
+        is_note = is_note_label(s, start)
+        if label(s, if is_note { start + 1 } else { start }, true) is .Some(l) && l.end == next { name = .Some(l.text) }
+        if s[next..].starts_with(b"[]") { end = next + 2 }
+    }
+    let Some(name) = name else { return .None }
+    let key = label_key(name)
+    if is_note {
+        if !d.notes.contains(key) { return .None }
+        // The `!` before a footnote is text.
+        if open.image { p.pieces[open.piece].to -= 1 } else { p.pieces[open.piece].to = p.pieces[open.piece].from }
+        p.pieces.truncate(open.piece + 1)
+        let note = piece(.Note, start, at)
+        note.text = name
+        p.pieces.push(move note)
+        p.opens.clear()
+        p.disabled = 0
+        return .Some(next)
+    }
+    if d.links.get_view(key) is .Some(target) {
+        p.link(open, move target.url.clone(), move target.title.clone(), at)
+        return .Some(end)
+    }
+    .None
+}
+
+priv fn is_note_label(s: [u8], at: u64) -> bool { at + 1 < s.len() && s[at] == '^' && s[at + 1] != ']' && label(s, at + 1, false) is .Some(_) }
+
+priv fn Inlines.link(mut p: Inlines, open: Open, move url: str, move title: str, at: u64) {
+    p.pieces[open.piece].kind = if open.image { .Image } else { .Link }
+    p.pieces[open.piece].text = url
+    p.pieces[open.piece].title = title
+    p.pieces.push(piece(.End, open.piece, at))
+    if open.image { return }
+    // A link does not hold another one.
+    for i in p.disabled..p.opens.len() { if !p.opens[i].image { p.opens[i].active = false } }
+    p.disabled = p.opens.len()
+}
+
+@derive(Copy)
+priv struct TargetSpan { url: Inner, title: Inner, end: u64 }
+
+/// `url "title")`
+priv fn link_target(s: [u8], at: u64) -> Option<TargetSpan> {
+    let i = after_break(s, at) ?? return .None
+    let Some(url) = destination(s, i) else { return .None }
+    let i = after_break(s, url.end) ?? return .None
+    let none = Inner { from: i, to: i, end: i }
+    if i < s.len() && s[i] == ')' { return .Some(TargetSpan { url, title: none, end: i + 1 }) }
+    if i == url.end { return .None }
+    let Some(t) = title(s, i) else { return .None }
+    let end = after_break(s, t.end) ?? return .None
+    if end < s.len() && s[end] == ')' { .Some(TargetSpan { url, title: t, end: end + 1 }) } else { .None }
+}
+
+/// Pairs the runs of marks. A link's text is on its own.
+priv fn Inlines.emphasis(mut p: Inlines) {
+    let stack: Vec<Opener> = []
+    // Below these, no opener fits a run of this kind (`bound_of`).
+    let bounds: Vec<u64> = Vec.filled(9, 0)
+    let outer: Vec<(u64, Vec<u64>)> = []
+    for i in 0..p.pieces.len() {
+        match p.pieces[i].kind {
+            .Link | .Image => {
+                outer.push((stack.len(), bounds.clone()))
+                for n in 0..9 { bounds[n] = stack.len() }
+            },
+            .End => {
+                let (base, before) = try { outer.pop()? } catch { _ => continue }
+                stack.truncate(base)
+                bounds = before
+            },
+            .Marks => p.pair(mut stack, mut bounds, i),
+            _ => (),
+        }
+    }
+}
+
+/// The lowest opener that may fit: `_`, `*` that only close, then by length.
+priv fn lowest(bounds: Vec<u64>, mark: u8, run: u64, both: bool) -> u64 {
+    if mark == '~' { return bounds[5] }
+    let (only, base): (u64, u64) = if mark == '_' { (0, 6) } else { (1, 2) }
+    let by_length = bounds[base + run % 3]
+    if both { by_length } else { std.num.min(by_length, bounds[only]) }
+}
+
+priv fn Inlines.pair(mut p: Inlines, mut stack: Vec<Opener>, mut bounds: Vec<u64>, i: u64) {
+    let run = p.pieces[i].left
+    let mark = p.pieces[i].mark
+    let opens = p.pieces[i].opens
+    let both = opens && p.pieces[i].closes
+    let count = run
+    while p.pieces[i].closes && count > 0 {
+        let low = std.num.min(stack.len(), lowest(bounds, mark, run, both))
+        let n = stack.len()
+        let fits = false
+        while n > low && !fits {
+            n -= 1
+            let o = stack[n]
+            fits = o.mark == mark && (mark != '~' || o.run == run) && (!both && !o.both || (run + o.run) % 3 != 0 || run % 3 == 0)
+        }
+        if !fits {
+            let top = stack.len()
+            if mark == '~' { bounds[5] = top } else {
+                let (only, base): (u64, u64) = if mark == '_' { (0, 6) } else { (1, 2) }
+                bounds[base + run % 3] = top
+                if !both { bounds[only] = top }
+            }
+            break
+        }
+        let o = stack[n]
+        stack.truncate(n)
+        for k in 0..9 { bounds[k] = std.num.min(bounds[k], n) }
+        let pairs = std.num.min(count, o.count)
+        let left = pairs
+        while left > 0 {
+            // From the inside out: strong first.
+            let size: u64 = if left > 1 { 2 } else { 1 }
+            let tag: u8 = if mark == '~' { 3 } else if size == 2 { 2 } else { 1 }
+            p.pieces[o.piece].begun.push(tag)
+            p.pieces[i].ended.push(tag)
+            left -= size
+        }
+        p.pieces[o.piece].left -= pairs
+        p.pieces[i].left -= pairs
+        count -= pairs
+        if o.count > pairs { stack.push(Opener { count: o.count - pairs, ..o }) }
+    }
+    if count > 0 && opens {
+        if mark == '~' { bounds[5] = std.num.min(bounds[5], stack.len()) }
+        stack.push(Opener { piece: i, count, run, mark, both })
+    }
+}
+
+priv const TAGS: [str; 4] = ["", "em", "strong", "del"]
+
+/// Text and code of an image, for a reader that cannot see it.
+priv struct Alt { depth: u64, title: str, url: Option<str>, text: std.bytes.Bytes }
+
+priv fn Inlines.write(p: Inlines, mut out: std.bytes.Bytes, mut notes: Notes, s: [u8], mut found: Found, base: str, attachments: std.json.Value) {
+    // `depth`: images around this piece; their text goes in `alt`. `url`: of
+    // a web image, which does not load: its text shows instead.
+    let alt = Alt { depth: 0, title: "", url: .None, text: std.bytes.Bytes.new() }
+    for n in 0..p.pieces.len() {
+        let c: view Piece = p.pieces[n]
+        if alt.url is .Some(url) {
+            match c.kind {
+                .Text | .Bracket => alt.text.push_bytes(s[c.from..c.to]),
+                .Other | .Code => alt.text.push_str(c.text),
+                .Marks => alt.text.push_bytes(s[c.from..c.from + c.left]),
+                .Image => if is_remote(c.text) {
+                    alt.url = .Some(c.text.clone())
+                    alt.text.clear()
+                },
+                .End => if p.pieces[c.from].kind == .Image {
+                    let text = lossy(alt.text.view_of().trim_ascii())
+                    let html = "<span class=\"img-blocked\" title=\"${escape(url)}\">${escape(if text == "" { "Image" } else { text })}</span>"
+                    if alt.depth > 0 { escape_into(mut out, std.bytes.of_str(html)) } else { out.push_str(html) }
+                    alt.url = .None
+                    alt.text.clear()
+                },
+                _ => (),
+            }
+            continue
+        }
+        let plain = alt.depth > 0
+        match c.kind {
+            .Text | .Bracket => if plain { escape_into(mut out, s[c.from..c.to]) } else { escape_text(mut out, s[c.from..c.to]) },
+            .Other => if plain { escape_into(mut out, std.bytes.of_str(c.text)) } else { escape_text(mut out, std.bytes.of_str(c.text)) },
+            .Code => if plain { escape_into(mut out, std.bytes.of_str(c.text)) } else {
+                out.push_str("<code>")
+                escape_text(mut out, std.bytes.of_str(c.text))
+                out.push_str("</code>")
+            },
+            .Math | .DisplayMath => {
+                found.math = true
+                let html = if c.kind == .Math { "<span class=\"math\">\\(${escape(c.text)}\\)</span>" } else { "<span class=\"math display\">\\[${escape(c.text)}\\]</span>" }
+                if plain { escape_into(mut out, std.bytes.of_str(html)) } else { out.push_str(html) }
+            },
+            .Html => {
+                let html = s[c.from..c.to]
+                if find(html, ATTACHMENT[..], 0) is .Some(_) {
+                    if !plain { link_attachments(mut out, mut found, base, attachments, html) }
+                } else if plain { escape_into(mut out, html) } else { out.push_bytes(html) }
+            },
+            .SoftBreak => out.push_str(if plain { " " } else { "\n" }),
+            .HardBreak => out.push_str(if plain { " " } else { "<br />\n" }),
+            .Marks => {
+                if !plain { for tag in c.ended { out.push_str("</${TAGS[tag.to_u64()]}>") } }
+                out.push_bytes(s[c.from..c.from + c.left])
+                let k = c.begun.len()
+                while k > 0 && !plain {
+                    k -= 1
+                    out.push_str("<${TAGS[c.begun[k].to_u64()]}>")
+                }
+            },
+            .Note => {
+                let number = notes.number(c.text)
+                if plain { out.push_str("[$number]") } else { out.push_str("<sup class=\"footnote-reference\"><a href=\"#${escape(c.text)}\">$number</a></sup>") }
+            },
+            .Link => if !plain {
+                out.push_str("<a href=\"")
+                escape_url(mut out, std.bytes.of_str(c.text))
+                push_title(mut out, c.title)
+                out.push_str("\">")
+            },
+            .Image => {
+                let url = c.text.clone()
+                if url.starts_with("attachment:") {
+                    if attachment_url(mut found, base, attachments, lossy(std.bytes.of_str(url).view_of()[11..])) is .Some(linked) { url = linked }
+                } else if is_remote(url) {
+                    alt.url = .Some(url)
+                    continue
+                }
+                alt.depth += 1
+                if alt.depth == 1 {
+                    alt.title = c.title.clone()
+                    out.push_str("<img src=\"")
+                    escape_url(mut out, std.bytes.of_str(url))
+                    out.push_str("\" alt=\"")
+                }
+            },
+            .End => if p.pieces[c.from].kind == .Image {
+                if alt.depth == 0 { continue }
+                alt.depth -= 1
+                if alt.depth == 0 {
+                    push_title(mut out, alt.title)
+                    out.push_str("\" />")
+                }
+            } else if !plain { out.push_str("</a>") },
+        }
+    }
+}
+
+priv fn push_title(mut out: std.bytes.Bytes, title: str) {
+    if title == "" { return }
+    out.push_str("\" title=\"")
+    escape_into(mut out, std.bytes.of_str(title))
+}
+
+/// Text outside an attribute keeps its quotes.
+priv fn escape_text(mut out: std.bytes.Bytes, s: [u8]) {
+    let from: u64 = 0
+    for i in 0..s.len() {
+        let c = s[i]
+        if c != '&' && c != '<' && c != '>' { continue }
+        out.push_bytes(s[from..i])
+        out.push_str(match c { '&' => "&amp;", '<' => "&lt;", _ => "&gt;" })
+        from = i + 1
+    }
+    out.push_bytes(s[from..])
+}
+
+/// A URL: characters that must not be in one as `%XX`.
+priv fn escape_url(mut out: std.bytes.Bytes, s: [u8]) {
+    for c in s {
+        if c == '&' { out.push_str("&amp;") } else if c == '\'' { out.push_str("&#x27;") } else if std.text.is_ascii_alnum(c) || c > ' ' && c < 127 && find_byte(b"\"<>[\\]`{|}", 0, c) == 10 {
+            out.push_byte(c)
+        } else {
+            out.push_byte('%')
+            out.push_hex(c.to_u64(), 2, .Upper)
+        }
+    }
+}
+
+priv fn is_remote(url: str) -> bool {
+    let t = lower(std.bytes.of_str(url).view_of().trim_ascii_start())
+    t.starts_with("http:") || t.starts_with("https:") || t.starts_with("//")
+}
+
+pub const ATTACHMENT: [u8; 11] = b"attachment:"
+
+/// Writes raw HTML with a URL for each `attachment:<name>`. The name ends at a
+/// quote, space, `>` or `)`, so `a.png` never matches `a.png2`.
+pub fn link_attachments(mut out: std.bytes.Bytes, mut found: Found, base: str, attachments: std.json.Value, html: [u8]) {
+    let from: u64 = 0
+    while find(html, ATTACHMENT[..], from) is .Some(at) {
+        out.push_bytes(html[from..at])
+        let end = at + 11
+        while end < html.len() && !std.bytes.is_space(html[end]) && html[end] != '"' && html[end] != '\'' && html[end] != '>' && html[end] != ')' { end += 1 }
+        if attachment_url(mut found, base, attachments, lossy(html[at + 11..end])) is .Some(url) { escape_into(mut out, std.bytes.of_str(url)) } else { out.push_bytes(html[at..end]) }
+        from = end
+    }
+    out.push_bytes(html[from..])
+}

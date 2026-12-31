@@ -1,6 +1,6 @@
 name: Release
 
-# Push a tag vX.Y.Z (equal to MARKETING_VERSION in apple/project.yml) to
+# Push a tag vX.Y.Z (equal to the version in blood/app/Peek.plist) to
 # build, notarize and publish Peek, then update the Homebrew cask.
 on:
   push:
@@ -54,16 +54,16 @@ jobs:
             echo "sha256=$(cut -d ' ' -f 1 "$zip.sha256")"
           } >>"$GITHUB_OUTPUT"
 
-      - name: Set up Rust and tools
+      - name: Install Blood
         if: steps.existing.outputs.found != 'true'
         run: |
-          rustup update stable
-          rustup default stable
-          brew install xcodegen cargo-about
+          ./scripts/install-blood.sh "$RUNNER_TEMP/blood"
+          echo "$RUNNER_TEMP/blood" >>"$GITHUB_PATH"
 
-      - name: Test Rust
+      - name: Test
         if: steps.existing.outputs.found != 'true'
-        run: cargo test --locked
+        working-directory: blood
+        run: blood test tests/page_tests.blood --release
 
       - name: Import the Developer ID identity
         if: steps.existing.outputs.found != 'true'

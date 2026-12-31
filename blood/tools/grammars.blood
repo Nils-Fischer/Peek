@@ -1,0 +1,359 @@
+/// Writes grammars.pack and grammars.html (its licences) from the grammars of
+/// syntect and bat, which it downloads. Both files are in the repository, so
+/// run this only to change them, in this folder:
+///     blood run peek.grammars.main
+/// The layout of the pack is in ../grammars.blood.
+namespace peek.grammars
+
+/// A Rust package that carries a dump of grammars.
+priv struct Crate { name: str, version: str, sha256: str }
+
+priv const RULES: [(str, u8); 28] = [
+    ("comment", 'c'), ("string", 's'), ("constant", 'n'), ("entity.other.attribute-name", 'n'), ("keyword", 'k'), ("storage", 'k'),
+    ("keyword.operator", 0), ("keyword.operator.logical", 'k'), ("keyword.operator.word", 'k'), ("keyword.operator.module", 'k'),
+    ("entity.name.function", 'f'), ("variable.function", 'f'), ("support.function", 'f'), ("entity.name.class", 't'), ("entity.name.type", 't'),
+    ("entity.other.inherited-class", 't'), ("support.type", 't'), ("support.class", 't'), ("variable.parameter", 'v'), ("variable.language", 'v'),
+    ("entity.name.tag", 'g'), ("entity.name.table", 't'), ("markup.heading", 'h'), ("meta.diff.header", 'h'), ("meta.diff.range", 'f'),
+    ("meta.toc-list.line-number.diff", 'f'), ("markup.inserted", 'i'), ("markup.deleted", 'd'),
+]
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        try {
+            let syntect = files(Crate { name: "syntect", version: "5.3.0", sha256: "656b45c05d95a5704399aeef6bd0ddec7b2b3531b7c9e900abbf7c4d2190c925" })?
+            let bat = files(Crate { name: "two-face", version: "0.5.3+bat-0.27.0", sha256: "8476eba391d01c32d3ef40325aa305a890d797aa57d906d14ac632479ceb22b5" })?
+            let sets = [Set.read(find(syntect, "assets/default_newlines.packdump")?)?, Set.read(find(bat, "generated/syntaxes-onig-newlines.bin")?)?]
+            std.sys.Fs.write("grammars.pack", pack(sets))?
+            std.sys.Fs.write("grammars.html", licences(find(syntect, "LICENSE.txt")?, unzip(find(bat, "generated/acknowledgements_full.bin")?)?))?
+            0
+        } catch { _ => { std.sys.Stdio.eprintln("grammars: cannot download, read or write; run in blood/"); 1 } }
+    }
+}
+
+/// The unpacked archive of a crate, kept in build/.
+priv fn files(crate: Crate) -> Vec<u8> needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed } {
+    let path = "build/${crate.name}-${crate.version}.crate"
+    if !std.sys.Fs.exists(path)? {
+        let curl = std.sys.command("/usr/bin/curl")
+        for a in ["-fsSL", "--create-dirs", "-o", path.clone(), "https://static.crates.io/crates/${crate.name}/${crate.name}-${crate.version}.crate"] { std.sys.arg(mut curl, a) }
+        let _ = std.sys.Process.run_status(curl)?
+    }
+    let bytes = std.sys.Fs.read(path)?
+    if std.enc.hex_32(std.crypto.sha256(bytes)) != crate.sha256 { fail std.Malformed { at: 0 } }
+    try { std.compress.gzip.decompress(bytes, 1 << 28)? } catch { _ => fail std.Malformed { at: 0 } }
+}
+
+/// One file of a tar archive, by the end of its path.
+priv fn find(tar: Vec<u8>, name: str) -> Vec<u8> fails { std.Malformed } {
+    let d = tar.view_of()
+    let i: u64 = 0
+    while i + 512 <= d.len() && d[i] != 0 {
+        let size: u64 = 0
+        for k in d[i + 124..i + 135] { size = size * 8 + (k - '0').to_u64() }
+        let end = i
+        while d[end] != 0 && end < i + 100 { end += 1 }
+        if std.text.from_utf8_lossy(d[i..end]).ends_with("/$name") { return d[i + 512..i + 512 + size].to_vec() }
+        i += 512 + (size + 511) / 512 * 512
+    }
+    fail std.Malformed { at: i }
+}
+
+priv fn unzip(bytes: [u8]) -> Vec<u8> fails { std.Malformed } {
+    try { std.compress.deflate.inflate_zlib(bytes, std.compress.deflate.Options { max_out: 1 << 28 })? } catch { _ => fail std.Malformed { at: 0 } }
+}
+
+/// Reads a dump (Rust's bincode): little-endian numbers, lists after their
+/// length, and enums after the number of their case.
+priv struct Reader { at: u64 }
+
+priv fn Reader.byte(mut r: Reader, d: [u8]) -> u8 { r.at += 1; d[r.at - 1] }
+priv fn Reader.flag(mut r: Reader, d: [u8]) -> bool { r.byte(d) == 1 }
+priv fn Reader.kind(mut r: Reader, d: [u8]) -> u32 { r.at += 4; std.bytes.load_u32_le(d, r.at - 4) }
+priv fn Reader.number(mut r: Reader, d: [u8]) -> u64 { r.at += 8; std.bytes.load_u64_le(d, r.at - 8) }
+priv fn Reader.bytes(mut r: Reader, d: [u8]) -> Vec<u8> {
+    let n = r.number(d)
+    r.at += n
+    d[r.at - n..r.at].to_vec()
+}
+priv fn Reader.text(mut r: Reader, d: [u8]) -> str { std.text.from_utf8_lossy(r.bytes(d)) }
+
+priv struct Syntax {
+    name: str,
+    exts: Vec<str>,
+    first_line: str,
+    /// The place of the start context, and of the first context in `dump`.
+    start: u64,
+    from: u64,
+    contexts: u64,
+    dump: Vec<u8>,
+}
+
+priv struct Set { syntaxes: Vec<Syntax> }
+
+priv fn Set.read(d: [u8]) -> Set fails { std.Malformed } {
+    let r = Reader { at: 0 }
+    let syntaxes: Vec<Syntax> = []
+    for _ in 0..r.number(d) {
+        let name = r.text(d)
+        let exts: Vec<str> = []
+        for _ in 0..r.number(d) { exts.push(r.text(d)) }
+        let _ = r.text(d) // its scope
+        let first_line = if r.flag(d) { tidy(onig(special(r.text(d)))) } else { "" }
+        let _ = r.flag(d) // hidden
+        for _ in 0..2 * r.number(d) { let _ = r.text(d) } // variables
+        let dump = unzip(r.bytes(d))?
+        let c = Reader { at: 0 }
+        let start: u64 = 0
+        for _ in 0..c.number(dump) {
+            let is_start = c.text(dump) == "__start"
+            let _ = c.number(dump) // this syntax
+            let id = c.number(dump)
+            if is_start { start = id }
+        }
+        let contexts = c.number(dump)
+        syntaxes.push(Syntax { name, exts, first_line, start, from: c.at, contexts, dump })
+    }
+    Set { syntaxes }
+}
+
+/// The class letter of the longest rule for a scope.
+priv fn class(scope: str) -> u8 {
+    let best: u64 = 0
+    let class: u8 = 255
+    for (rule, letter) in RULES {
+        if rule.len() > best && (scope == rule || scope.starts_with("$rule.")) { best = rule.len(); class = letter }
+    }
+    // `invalid` has no colour.
+    if best == 0 && (scope == "invalid" || scope.starts_with("invalid.")) { 0 } else { class }
+}
+
+/// Regexes, each once, and the sets of bytes that they start with.
+priv struct Texts { at: Map<str, u64>, all: Vec<str>, sets: Vec<Vec<bool>>, uses: Vec<(u16, u8)> }
+
+priv fn Texts.number(mut t: Texts, text: str) -> u16 {
+    if t.at.lookup(text) is .Some(i) { return i.to_u16() }
+    let i = t.all.len()
+    t.at.ensure(text.clone(), i)
+    t.all.push(text.clone())
+    let h = hint(text)
+    let use: u64 = 0
+    if h.set is .Some(s) {
+        use = t.sets.find_index({ o => o == s }) ?? t.sets.len()
+        if use == t.sets.len() { t.sets.push(s.clone()) }
+        use += 1
+    }
+    t.uses.push((use.to_u16() << 1 | if h.anchored { 1 } else { 0 }, h.needs))
+    i.to_u16()
+}
+
+/// Contexts are numbered through all syntaxes; `first` has the number of the
+/// first one of each syntax in this set.
+priv struct Writer {
+    out: Vec<u8>, first: Vec<u64>, patterns: u64, texts: Texts,
+    /// Contexts that use the captures of the match that opens them, from a
+    /// first pass.
+    refer: Vec<bool>,
+}
+
+priv fn put_text(mut out: Vec<u8>, text: str) {
+    out.push_u16_le(text.len().to_u16())
+    out.push_str(text)
+}
+
+priv fn put_scopes(mut out: Vec<u8>, mut r: Reader, d: [u8]) {
+    let n = r.number(d)
+    out.push(n.to_u8())
+    for _ in 0..n { out.push(class(r.text(d))) }
+}
+
+priv fn put_id(mut out: Vec<u8>, first: [u64], mut r: Reader, d: [u8]) {
+    let syntax = r.number(d)
+    out.push_u16_le((first[syntax] + r.number(d)).to_u16())
+}
+
+/// A reference that syntect resolved, or NONE for one that names a syntax it
+/// does not have.
+priv fn put_reference(mut out: Vec<u8>, first: [u64], mut r: Reader, d: [u8]) -> bool {
+    let kind = r.kind(d)
+    if kind == 4 { put_id(mut out, first, mut r, d); return true }
+    let _ = r.text(d)
+    if kind == 1 || kind == 2 {
+        if r.flag(d) { let _ = r.text(d) }
+        let _ = r.flag(d)
+    }
+    false
+}
+
+priv fn Writer.context(mut w: Writer, mut r: Reader, d: [u8]) {
+    put_scopes(mut w.out, mut r, d)
+    put_scopes(mut w.out, mut r, d)
+    let _ = r.flag(d) // whether the prototype applies: resolved below
+    w.out.push(if !r.flag(d) { 0 } else if r.kind(d) == 0 { r.number(d).to_u8() + 1 } else { peek.CLEAR_ALL })
+    if r.flag(d) { put_id(mut w.out, w.first, mut r, d) } else { w.out.push_u16_le(NO_ID) }
+    let refers = r.byte(d) // uses back references
+    w.out.push(refers)
+    w.refer.push(refers == 1)
+    w.out.push_u32_le(w.patterns.to_u32())
+    let count_at = w.out.len()
+    w.out.push_u16_le(0)
+    let count: u16 = 0
+    for _ in 0..r.number(d) {
+        if r.kind(d) == 1 {
+            let id: Vec<u8> = []
+            if put_reference(mut id, w.first, mut r, d) {
+                w.out.push(peek.INCLUDE)
+                w.out.push_bytes(id)
+                count += 1
+            }
+            continue
+        }
+        let refs = r.byte(d)
+        let text = r.text(d)
+        let a = Action.read(w.first, mut r, d)
+        let used: Option<Vec<u64>> = if a.targets.any({ t => t.to_u64() < w.refer.len() && w.refer[t.to_u64()] }) || refs == 1 { .None } else { .Some(a.groups.clone()) }
+        let regexes = convert(text, refs == 1, mut used)
+        if used is .Some(new) { a.groups = new.clone() }
+        let (op, rest) = (a.op, a.write())
+        for regex in regexes {
+            w.out.push(op | refs << 2)
+            w.out.push_u16_le(w.texts.number(regex))
+            w.out.push_bytes(rest)
+            count += 1
+            w.patterns += 1
+        }
+    }
+    w.out.put_u16_le(count_at, count)
+}
+
+/// What a match does.
+priv struct Action {
+    op: u8,
+    scopes: Vec<u8>,
+    /// Groups, and the scopes of each.
+    groups: Vec<u64>,
+    captures: Vec<Vec<u8>>,
+    /// The contexts it opens, and last the one with more patterns, or NO_ID.
+    targets: Vec<u16>,
+}
+
+priv fn Action.read(first: [u64], mut r: Reader, d: [u8]) -> Action {
+    let a = Action { op: 0, scopes: [], groups: [], captures: [], targets: [] }
+    put_scopes(mut a.scopes, mut r, d)
+    for _ in 0..if r.flag(d) { r.number(d) } else { 0 } {
+        a.groups.push(r.number(d))
+        let scopes: Vec<u8> = []
+        put_scopes(mut scopes, mut r, d)
+        a.captures.push(move scopes)
+    }
+    let kind = r.kind(d)
+    a.op = match kind { 0 => 2, 1 => 3, 2 => 1, _ => 0 }
+    if kind < 2 { for _ in 0..r.number(d) { a.targets.push(target(first, mut r, d)) } }
+    a.targets.push(if r.flag(d) { target(first, mut r, d) } else { NO_ID })
+    a
+}
+
+priv fn target(first: [u64], mut r: Reader, d: [u8]) -> u16 {
+    let id: Vec<u8> = []
+    assert put_reference(mut id, first, mut r, d)
+    std.bytes.load_u16_le(id, 0)
+}
+
+priv fn Action.write(a: Action) -> Vec<u8> {
+    let out = a.scopes.clone()
+    out.push(a.groups.len().to_u8())
+    for i in 0..a.groups.len() {
+        out.push(a.groups[i].to_u8())
+        out.push_bytes(a.captures[i])
+    }
+    if a.op > 1 { out.push(a.targets.len().to_u8() - 1) }
+    for t in a.targets { out.push_u16_le(t) }
+    out
+}
+
+/// No context, in the pack.
+priv const NO_ID: u16 = 0xFFFF
+
+priv fn pack(sets: [Set]) -> Vec<u8> {
+    let (_, w, _) = contexts(sets, [])
+    let refer = w.refer.clone()
+    let (index, w, offsets) = contexts(sets, refer)
+    let total = offsets.len()
+    let out: Vec<u8> = []
+    out.push_str("PKG5")
+    for n in [sets[0].syntaxes.len(), total, w.patterns, w.texts.all.len(), w.texts.sets.len(), peek.HEAD + index.len()] { out.push_u32_le(n.to_u32()) }
+    out.push_bytes(index)
+    for s in w.texts.sets {
+        for i in 0..32 {
+            let byte: u8 = 0
+            for k in 0..8 { if s[i * 8 + k] { byte |= 1u8 << k.to_u8() } }
+            out.push(byte)
+        }
+    }
+    let start = out.len() + 4 * total + 4 * w.texts.all.len()
+    for o in offsets { out.push_u32_le((start + o).to_u32()) }
+    let texts: Vec<u8> = []
+    for i in 0..w.texts.all.len() {
+        out.push_u32_le((start + w.out.len() + texts.len()).to_u32())
+        let (set, needs) = w.texts.uses[i]
+        texts.push_u16_le(set)
+        texts.push(needs)
+        put_text(mut texts, short(w.texts.all[i]))
+    }
+    out.push_bytes(w.out)
+    out.push_bytes(texts)
+    out
+}
+
+/// The text with one byte for each of `peek.PIECES`.
+priv fn short(text: str) -> str {
+    let out = text.clone()
+    for code in 1..32 {
+        let piece = peek.PIECES[code]
+        if piece == "" { continue }
+        let byte = std.text.from_utf8_lossy([code.to_u8()])
+        assert !text.contains(byte)
+        out = out.replace(piece, byte)
+    }
+    out
+}
+
+/// The names of the syntaxes, all contexts, and where each starts.
+priv fn contexts(sets: [Set], refer: Vec<bool>) -> (Vec<u8>, Writer, Vec<u64>) {
+    let index: Vec<u8> = []
+    let offsets: Vec<u64> = []
+    let w = Writer { out: [], first: [], patterns: 0, texts: Texts { at: Map.new(), all: [], sets: [], uses: [] }, refer: refer.clone() }
+    let total: u64 = 0
+    for set in sets {
+        w.first = []
+        for s in set.syntaxes { w.first.push(total); total += s.contexts }
+        for i in 0..set.syntaxes.len() {
+            let s: view Syntax = set.syntaxes[i]
+            put_text(mut index, s.name)
+            index.push_u16_le(s.exts.len().to_u16())
+            for e in s.exts { put_text(mut index, e) }
+            index.push_u16_le(if s.first_line == "" { NO_ID } else { w.texts.number(s.first_line) })
+            index.push_u32_le((w.first[i] + s.start).to_u32())
+            let r = Reader { at: s.from }
+            for _ in 0..s.contexts {
+                offsets.push(w.out.len())
+                w.context(mut r, s.dump)
+            }
+        }
+    }
+    (index, w, offsets)
+}
+
+/// The licences of the grammars, for the app's acknowledgements.
+priv fn licences(syntect: [u8], bat: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push_str("<h2>Syntax definitions (syntect, Sublime Text)</h2>\n<pre>${escape(std.text.from_utf8_lossy(syntect))}</pre>\n<h2>Syntax definitions (bat)</h2>\n")
+    let r = Reader { at: 0 }
+    for _ in 0..r.number(bat) {
+        let _ = r.kind(bat)
+        let text = escape(r.text(bat))
+        out.push_str("<section>\n<h3>${escape(r.text(bat))}</h3>\n<pre>$text</pre>\n</section>\n")
+    }
+    out
+}
+
+priv fn escape(text: str) -> str { text.trim_end().replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;") }

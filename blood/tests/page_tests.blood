@@ -1,0 +1,418 @@
+/// Whole files through the renderer, as the app's extensions use it.
+namespace peek.tests
+
+priv struct Page { html: str, parts: Vec<str>, images: Vec<peek.Image> }
+
+priv const ASSETS: str = "peek://local/_peek/"
+
+/// Renders a file. Fails the test when Peek cannot show it.
+priv fn render(name: str, move bytes: Vec<u8>, move opts: peek.Options) -> Page needs { std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { peek.Unreadable } {
+    let hl = peek.Highlighter.new(try { peek.Pack.open("grammars.pack")? } catch { _ => fail peek.Unreadable.NotNotebook { reason: "no grammars.pack; run in blood/" } })
+    defer hl.close()
+    let s = peek.Stream.new(hl, name, move bytes, move opts)?
+    let parts: Vec<str> = []
+    let images: Vec<peek.Image> = []
+    while s.next(mut hl) is .Some(part) {
+        let peek.Part { html, images: more } = part
+        parts.push(html.into_str_lossy())
+        for i in move more { images.push(move i) }
+    }
+    Page { html: joined(parts, ""), parts: move parts, images: move images }
+}
+
+priv fn html(name: str, text: str) -> str needs { std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { peek.Unreadable } {
+    render(name, std.bytes.of_str(text), peek.Options { asset_base: ASSETS })?.html
+}
+
+priv fn notebook(cells: str) -> str { "{\"nbformat\":4,\"nbformat_minor\":5,\"metadata\":{\"language_info\":{\"name\":\"python\"}},\"cells\":[$cells]}" }
+
+priv fn plain(cells: str) -> str needs { std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { peek.Unreadable } {
+    render("a.ipynb", std.bytes.of_str(notebook(cells)), peek.Options {})?.html
+}
+
+/// A JSON string.
+priv fn quoted(s: str) -> str { "\"${s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n")}\"" }
+
+priv fn code(source: str) -> str { "{\"cell_type\":\"code\",\"metadata\":{},\"execution_count\":1,\"outputs\":[],\"source\":${quoted(source)}}" }
+priv fn markdown(source: str) -> str { "{\"cell_type\":\"markdown\",\"metadata\":{},\"source\":${quoted(source)}}" }
+priv fn outputs(list: str) -> str { "{\"cell_type\":\"code\",\"source\":\"\",\"outputs\":[$list]}" }
+priv fn shown(data: str) -> str { "{\"output_type\":\"display_data\",\"data\":{$data}}" }
+
+priv fn joined(parts: [str], between: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for p in parts { if out.len() > 0 { out.push_str(between) }; out.push_str(p) }
+    out.into_str_lossy()
+}
+
+priv fn count(text: str, part: str) -> u64 { text.split(part).len() - 1 }
+
+priv fn sample(name: str) -> Vec<u8> needs { std.sys.Fs } { try { std.sys.Fs.read("tests/$name")? } catch { _ => [] } }
+
+priv fn is_binary(name: str, move bytes: Vec<u8>) -> bool needs { std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
+    try { let _ = render(name, move bytes, peek.Options {})?; false } catch { peek.Unreadable.Binary => true, _ => false }
+}
+
+test "code gets its grammar from the extension, the name or the first line" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let rust = html("main.rs", "fn main() {}\n")?
+        assert rust.contains(r#"<span class="k">fn</span>"#)
+        assert rust.contains("<title>main.rs</title>")
+        assert html("App.kt", "fun main() {}\n")?.contains(r#"<span class="k">fun</span>"#)
+        assert html("Makefile", "all:\n\techo hi\n")?.contains(r#"<span class=""#)
+        assert html("deploy", "#!/bin/sh\nif true; then echo hi; fi\n")?.contains(r#"<span class="k">if</span>"#)
+        assert html("notes.unknownext", "a < b\n")?.contains("a &lt; b")
+    }
+}
+
+test "Markdown files render as documents" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let md = html("README.md", "# Title\n\nSome $$x^2$$ math.\n\n```rust\nfn x() {}\n```\n")?
+        assert md.contains("<h1>Title</h1>")
+        assert md.contains(r#"<span class="k">fn</span>"#)
+        assert md.contains("katex.min.js")
+        let rmd = html("report.Rmd", "```{r, echo=FALSE}\nx <- 1\n```\n")?
+        assert rmd.contains(r#"class="cell code""#) && rmd.contains("&lt;-")
+        let myst = html("lesson.md", "Intro.\n\n```{code-cell} ipython3\nprint(42)\n```\n")?
+        assert myst.contains(r#"class="cell code""#) && myst.contains(r#"<span class="f">print</span>"#)
+    }
+}
+
+test "a percent script renders code and Markdown cells" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let page = render("cells.py", sample("samples/cells.py"), peek.Options {})?.html
+        assert page.contains("<h1>A percent script</h1>")
+        assert page.contains(r#"class="cell code""#)
+        assert page.contains(r#"<span class="k">def</span>"#)
+    }
+}
+
+test "text decoding" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        assert render("old.txt", b"caf\xe9\n".to_vec(), peek.Options {})?.html.contains("café")
+        assert render("wide.txt", b"\xff\xfeh\0\xe9\0\n\0".to_vec(), peek.Options {})?.html.contains("hé")
+        assert is_binary("blob", b"\x7fELF\0\x01\x02".to_vec())
+        // 4-byte characters, 3 MB: shown in full, and none is cut where a
+        // part ends.
+        let page = render("big.log", std.bytes.of_str("${"😀".repeat(786_432)}END"), peek.Options {})?
+        assert page.html.contains("END") && !page.html.contains("\u{fffd}")
+        assert page.parts.len() > 1
+    }
+}
+
+test "only long lines lose their colours" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let minified = "var a=1;".repeat(131_072)
+        let page = html("app.min.js", minified)?
+        assert page.contains("var a=1;var a=1;") && !page.contains(r#"<span class="k">"#)
+        assert page.contains(r#"class="part long""#)
+        assert count(html("mixed.js", "let x = 1;\n$minified\nlet y = 2;\n")?, r#"<span class="k">let</span>"#) == 2
+        // A string that goes on past the long line ends where it should.
+        let string = "s = \"\"\"\n${"a".repeat(20_001)}\"\"\"\nprint(42)\n"
+        assert html("long.py", string)?.contains(r#"<span class="f">print</span>"#)
+    }
+}
+
+test "large files come in parts that join to one document" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let code = std.bytes.Bytes.new()
+        for i in 0..40_000 { code.push_str("fn f$i() { let s = \"$i\"; }\n") }
+        let page = render("big.rs", code.into_vec(), peek.Options { asset_base: ASSETS, notify: "doc-1" })?
+        assert page.parts.len() > 3
+        assert page.parts[0].starts_with("<!doctype html>") && page.parts[0].len() < 131_072
+        assert count(page.parts[0], "postMessage(\"shown:doc-1\")") == 1
+        assert page.html.ends_with("</body></html>\n")
+        assert count(page.html, r#"<span class="k">fn</span>"#) == 40_000
+        let start = page.html.find(">f0<") ?? 0
+        let middle = page.html.find(">f20000<") ?? 0
+        assert start > 0 && start < middle && middle < (page.html.find(">f39999<") ?? 0)
+    }
+}
+
+test "long JSON keeps its key order and number text" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let page = html("data.geojson", "{\"zKey\":1.2300e+02,\"aKey\": [${"1,".repeat(11_000)}0],\"string\":\"keep ],\\\" here\"}")?
+        assert (page.find("zKey") ?? 0) < (page.find("aKey") ?? 0)
+        assert page.contains("1.2300e+02") && page.contains("keep ],")
+        assert !page.contains(r#"class="part long""#)
+    }
+}
+
+test "an ANSI log keeps its colours across parts" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let page = render("build.log", std.bytes.of_str("\x1b[31m${"warning <&>\n".repeat(5_000)}\x1b[0mnormal\n"), peek.Options {})?
+        assert page.parts.len() > 3
+        for part in page.parts.view_of()[..page.parts.len() - 1] { assert part.contains(r#"<span class="ansi-fg-1">warning &lt;&amp;&gt;"#) }
+        assert page.html.contains("</span>normal\n")
+    }
+}
+
+test "tables keep quoted fields and limit rows" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let tsv = html("data.tsv", "A\t\"B\tC\"\t1.25\n")?
+        assert tsv.contains("<td>B\tC</td>")
+        assert tsv.contains(r#"<td class="number">1.25</td>"#)
+        let csv = render("data.csv", std.bytes.of_str("\"A, B\",2\n".repeat(2_010)), peek.Options {})?
+        assert csv.parts.len() > 2
+        assert count(csv.html, "<td>A, B</td>") == 2_000
+        assert csv.html.contains("</table><span class=\"part note\">Showing the first 2000 rows.")
+    }
+}
+
+test "a .ts file can be code or video" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        assert render("geometry.ts", sample("samples/geometry.ts"), peek.Options {})?.html.contains(r#"<span class="k">interface</span>"#)
+        // Null packets, from the middle of one, as a recording can start.
+        let video: Vec<u8> = []
+        for i in 50..1504 { video.push(match i % 188 { 0 => 0x47, 1 => 0x1f, 3 => 0x10, _ => 0xff }) }
+        assert is_binary("video.ts", move video)
+        // TypeScript with `G` every 188 bytes is still code.
+        assert html("api.ts", "GET();${" ".repeat(181)}\n".repeat(4))?.contains("GET")
+    }
+}
+
+test "binary property lists show as XML" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let page = render("a.plist", sample("fixtures/binary.plist"), peek.Options {})?.html
+        for part in ["CF$$UID", "&gt;-5&lt;", "&gt;9223372036854775813&lt;", "2024-02-29T12:03:04Z", "1969-07-20T01:02:03Z", "&amp;lt;", "é😀", "AAECAwQF"] { assert page.contains(part) }
+        // Cut short: the offsets point nowhere.
+        assert is_binary("a.plist", b"bplist00".to_vec())
+    }
+}
+
+test "empty files render" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        for name in ["main.rs", "README.md", "empty.log", "empty.tsv"] {
+            let page = html(name, "")?
+            assert page.contains("<title>$name</title>") && page.ends_with("</body></html>\n")
+        }
+    }
+}
+
+test "the executed sample notebook renders" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let page = render("notebook.ipynb", sample("fixtures/sample.ipynb"), peek.Options { asset_base: "file:///assets/" })?.html
+        for part in [
+            // Math is left for KaTeX, in Markdown and in outputs.
+            r#"<span class="math">\(e^{i\pi} + 1 = 0\)</span>"#, r#"<span class="math display">\["#,
+            r#"<div class="latex">\[\displaystyle \sum_{n=1}"#, "katex.min.js",
+            r#"<span class="k">import</span>"#, "fenced code",
+            r#"src="data:image/png;base64,iVBOR"#, r#"src="data:image/svg+xml;base64,"#, r#"<table border="1" class="dataframe">"#,
+            // Streams merge, and a progress bar shows its last state.
+            "<pre>progress 5/5\n</pre>", r#"class="output stream stderr"><pre>a warning"#,
+            r#"<span class="ansi-fg-1">ZeroDivisionError</span>"#,
+        ] { assert page.contains(part) }
+        assert !page.contains("progress 4/5") && !page.contains("\x1b")
+    }
+}
+
+test "only our scripts may run" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let page = render("notebook.ipynb", sample("fixtures/sample.ipynb"), peek.Options { asset_base: "file:///assets/" })?.html
+        let from = (page.find("'nonce-") ?? 0) + 7
+        let ours = "nonce=\"${page[from..from + 32]}\""
+        // KaTeX, its auto-render, and peek.js.
+        assert count(page, ours) == 3
+        // The notebook's own script is there, without a nonce.
+        assert page.contains("<script>document.body.dataset.pwned = 1</script>")
+        let again = render("notebook.ipynb", sample("fixtures/sample.ipynb"), peek.Options { asset_base: "file:///assets/" })?.html
+        assert !again.contains(ours)
+    }
+}
+
+test "KaTeX loads only when there is math" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        assert !html("a.ipynb", notebook(markdown("# No math")))?.contains("katex")
+        // Math that only peek.js finds: in raw HTML, and behind an entity.
+        for source in ["<div>$$$$x^2$$$$</div>", "<p>&#92;(x^2&#92;)</p>", "<p>&#X5C;(x^2&#X5C;)</p>", "<p>&#092;(x^2&#092;)</p>", "<p>&#x05c;(x^2&#x05c;)</p>"] {
+            assert html("a.ipynb", notebook(markdown(source)))?.contains("katex.min.js")
+        }
+    }
+}
+
+/// Big cells are highlighted in blocks, cut after a blank line. The filler
+/// has none, so the first cut is inside the string, which must stay one.
+test "big cells highlight like one pass" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let filler = "x = 1\n".repeat(1_000)
+        let page = plain(code("${filler}s = \"\"\"\n\nINSIDE\n\"\"\"\n\n${filler}y = 2\n"))?
+        let before = page.split("INSIDE")[0]
+        let spans = before.split("<span class=\"")
+        assert spans[spans.len() - 1].starts_with("s\">") && !spans[spans.len() - 1].contains("</span>")
+        assert page.contains(r#"<span class="n">2</span>"#)
+    }
+}
+
+test "web images show their alt text" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let page = plain(markdown("![a plot](https://example.com/p.png)"))?
+        assert !page.contains("<img")
+        assert page.contains(r#"<span class="img-blocked" title="https://example.com/p.png">a plot</span>"#)
+    }
+}
+
+test "IPython magics are not Python" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        // The quotes in a magic line too long to highlight open no string.
+        let long = "%env VALUE=${"a".repeat(20_001)}\"\"\"\nprint(42)\n"
+        let cells = [
+            code("%matplotlib inline\n!pip install numpy\nfiles = !ls\ns = \"\"\"\n%not_magic\n\"\"\"\n"), code("%%bash\necho hi\n"),
+            code("%%writefile q.sql\nSELECT 1;\n"), code("s = 'a' \\\n% b\n"), code(long), code("?obj\nobj?\npkg.obj??\nprint(1)"),
+        ]
+        let page = plain(joined(cells, ","))?
+        for part in [
+            r#"<span class="k">%matplotlib</span> inline"#, r#"<span class="k">!</span><span class="f">pip</span>"#,
+            r#"files = <span class="k">!</span>"#, "\n%not_magic\n", r#"<span class="k">%%bash</span>"#, r#"<span class="f">echo</span> hi"#,
+            r#"<span class="k">SELECT</span>"#, r#"<span class="f">print</span>(<span class="n">42</span>)"#,
+            r#"<span class="k">?</span>obj"#, r#"obj<span class="k">?</span>"#, r#"pkg.obj<span class="k">??</span>"#,
+        ] { assert page.contains(part) }
+        // After a line continuation, % is modulo.
+        assert !page.contains(r#"<span class="k">%</span>"#)
+    }
+}
+
+/// Scripts do not run: widgets and charts get a static stand-in.
+test "outputs that need JavaScript fall back" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let page = plain(outputs(joined([
+            shown(r#""application/vnd.plotly.v1+json":{},"text/html":"<div id=p></div><script>Plotly.newPlot()</script>","image/png":"iVBORw0KGgo=""#),
+            shown(r#""application/vnd.vegalite.v5+json":{},"text/plain":"alt.Chart(...)""#),
+            shown(r#""application/vnd.jupyter.widget-view+json":{},"text/plain":"100%|##########| 10/10""#),
+            shown(r#""image/gif":"R0lGODlh""#),
+        ], ",")))?
+        assert page.contains(r#"src="data:image/png;base64,iVBORw0KGgo=""#) && !page.contains("Plotly.newPlot")
+        assert page.contains(r#"class="needs-js""#) && !page.contains("alt.Chart")
+        assert page.contains("<pre>100%|##########| 10/10</pre>")
+        assert page.contains(r#"src="data:image/gif;base64,R0lGODlh""#)
+    }
+}
+
+test "image sizes, alt text, attachments and odd streams" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let pasted = r#"{"cell_type":"markdown","source":"![pasted](attachment:shot.png)\n\n<img src=\"attachment:shot.png\" width=\"50\">","attachments":{"shot.png":{"image/png":"iVBORw0KGgo="}}}"#
+        let jpeg = std.enc.base64_str(b"\xff\xd8\xff\xe0\0\x04AB\xff\xc2\0\x0b\x08\0\x0c\0\x22\x01\x01\x11\0", .Standard)
+        let page = plain(joined([pasted, outputs(joined([
+            r#"{"output_type":"display_data","data":{"image/png":"iVBORw0KGgo="},"metadata":{"image/png":{"width":400,"height":300}}}"#,
+            r#"{"output_type":"stream","name":"stdlog","text":"odd stream"}"#,
+            shown(r#""image/png":"iVBORw0KGgo=","text/plain":["A plot ","<with labels>"]"#),
+            shown("\"image/jpeg\":\"$jpeg\""),
+        ], ","))], ","))?
+        for part in [
+            r#"<img alt="" src="data:image/png;base64,iVBORw0KGgo=" width="400" height="300">"#,
+            r#"<img src="data:image/png;base64,iVBORw0KGgo=" alt="pasted""#, r#"<img src="data:image/png;base64,iVBORw0KGgo=" width="50">"#,
+            "odd stream", r#"<img alt="A plot &lt;with labels&gt;""#, r#"width="34" height="12">"#,
+        ] { assert page.contains(part) }
+    }
+}
+
+test "long streams show a note and keep later outputs" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        for long in ["line\n".repeat(1_000), "é".repeat(65_536)] {
+            let page = plain(outputs(joined([
+                r#"{"output_type":"stream","name":"stdout","text":"start\n"}"#,
+                "{\"output_type\":\"stream\",\"name\":\"stdout\",\"text\":${quoted("${long}omitted")}}",
+                r#"{"output_type":"stream","name":"stderr","text":"later error"}"#,
+            ], ",")))?
+            assert page.contains("<pre>start\n") && !page.contains("omitted")
+            assert count(page, "Some stream output was cut.") == 1
+            assert page.contains("<pre>later error</pre>")
+        }
+    }
+}
+
+test "output images can be served apart" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        // The start of a PNG file is enough for its size, 3 by 2.
+        let png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x03\0\0\0\x02".to_vec()
+        let nb = notebook(outputs(shown("\"image/png\":\"${std.enc.base64_str(png, .Standard)}\"")))
+        let page = render("a.ipynb", std.bytes.of_str(nb), peek.Options { image_base: "peek://local/_img/" })?
+        assert page.images.len() == 1 && page.images[0].data == png
+        assert page.html.contains("<img alt=\"\" src=\"peek://local/_img/${page.images[0].path}\" loading=\"lazy\" decoding=\"async\" width=\"3\" height=\"2\">")
+        assert !page.html.contains("base64")
+    }
+}
+
+test "untrusted fields are bounded" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let nb = notebook(joined([
+            // Many references to one attachment.
+            "{\"cell_type\":\"markdown\",\"source\":\"${"![x](attachment:big.png) ".repeat(600)}\",\"attachments\":{\"big.png\":{\"image/png\":\"${"A".repeat(100_000)}\"}}}",
+            // Names that share a prefix; data that is not base64.
+            r#"{"cell_type":"markdown","source":"<img src=\"attachment:a.png2\"> <img src=\"attachment:bad.png\">","attachments":{"a.png":{"image/png":"QQ=="},"a.png2":{"image/png":"iVBORw0KGgo="},"bad.png":{"image/png":"AAAA\" onerror=\"alert(1)"}}}"#,
+            r#"{"cell_type":"markdown","source":"null attachments","attachments":null}"#,
+            outputs(r#"{"output_type":"display_data","data":{"image/png":"iVBORw0KGgo="},"metadata":{"image/png":{"width":1e30,"height":18446744073709551615}}},{"output_type":"display_data","data":{"text/plain":"null metadata"},"metadata":null}"#),
+        ], ","))
+        let page = render("a.ipynb", std.bytes.of_str(nb), peek.Options {})?.html
+        assert page.len() < 41_943_040
+        assert page.contains(r#"<img src="data:image/png;base64,iVBORw0KGgo=">"#) && !page.contains("onerror")
+        assert page.contains("null attachments") && page.contains("null metadata")
+        assert page.contains(r#"width="16384" height="16384""#)
+        let apart = render("a.ipynb", std.bytes.of_str(nb), peek.Options { image_base: "peek://local/_img/" })?
+        let big: u64 = 0
+        for image in apart.images { if image.data.len() == 75_000 { big += 1 } }
+        assert big == 1
+    }
+}
+
+test "broken JSON is an error" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let bad = try { let _ = html("a.ipynb", "{ not json")?; false } catch { peek.Unreadable.NotNotebook { .. } => true, _ => false }
+        assert bad
+    }
+}
+
+test "every sample renders, code with colours, and has a thumbnail" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let hl = peek.Highlighter.new(peek.Pack.open("grammars.pack")?)
+        defer hl.close()
+        for entry in std.sys.Fs.list("tests/samples")? {
+            // Licences of the samples from other projects.
+            if entry.name.starts_with("LICENSE") { continue }
+            let bytes = std.sys.Fs.read("tests/samples/${entry.name}")?
+            if peek.thumbnail(hl, entry.name, bytes) is .None { std.test.fail_msg("${entry.name}: no thumbnail") }
+            let page = html_of(entry.name, move bytes)?
+            let ok = match peek.extension(entry.name) ?? "" {
+                "ipynb" => page.contains(r#"class="cell"#),
+                "tsv" | "csv" => page.contains(r#"<table class="delimited">"#),
+                "md" | "markdown" | "mdown" | "mkd" | "mdx" | "rmd" | "qmd" => page.contains(r#"<div class="md">"#),
+                _ => page.contains(r#"<pre class="hl""#) && page.contains("<span class=\"") && is_coloured(page),
+            }
+            if !ok { std.test.fail_msg("${entry.name}: no grammar found") }
+        }
+    }
+}
+
+priv fn html_of(name: str, move bytes: Vec<u8>) -> str needs { std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { peek.Unreadable } {
+    render(name, move bytes, peek.Options { asset_base: ASSETS })?.html
+}
+
+/// Whether it has a span with one of the highlight classes.
+priv fn is_coloured(page: str) -> bool {
+    for c in ["c", "s", "n", "k", "f", "t", "v", "g", "h", "i", "d"] { if page.contains("<span class=\"$c\">") { return true } }
+    false
+}
+
+/// Each extension that Quick Look sends to Peek has a sample.
+test "every supported extension has a sample" {
+    provide { std.sys.Host } {
+        let have: Vec<str> = []
+        for entry in std.sys.Fs.list("tests/samples")? {
+            have.push(entry.name.ascii_lower_str())
+            if peek.extension(entry.name) is .Some(e) { have.push(e) }
+        }
+        let wanted: Vec<str> = [
+            // Through a type of the system (`QLSupportedContentTypes`).
+            "md", "markdown", "json", "geojson", "yaml", "yml", "toml", "cfg", "xml", "ini", "log", "diff", "patch", "tsv",
+            "py", "swift", "c", "h", "cc", "cpp", "hpp", "m", "mm", "js", "mjs", "tsx", "sh", "bash", "zsh", "ksh", "csh",
+            "pl", "pm", "rb", "php", "r", "java", "sql", "proto", "css", "s", "mk", "ipynb", "plist", "ts",
+        ]
+        // Through the types that the app declares.
+        let lists = std.sys.Fs.read_text("app/Peek.plist")?.split("<key>public.filename-extension</key>")
+        assert lists.len() > 3
+        for i in 1..lists.len() {
+            for item in lists[i].split("</array>")[0].split("<string>") {
+                if item.contains("</string>") { wanted.push(item.split("</string>")[0].ascii_lower_str()) }
+            }
+        }
+        for e in wanted { if !have.contains(e) { std.test.fail_msg("no sample for .$e") } }
+    }
+}

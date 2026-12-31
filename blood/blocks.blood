@@ -1,0 +1,818 @@
+/// Markdown blocks: CommonMark with GitHub's tables, task lists, alerts and
+/// footnotes. The parser goes over the text once, line by line, and keeps the
+/// open blocks on a spine; the text of paragraphs is parsed later
+/// (`inline.blood`), when all link definitions are known.
+namespace peek
+
+@derive(Copy, Eq)
+pub enum Sort { Document, Quote, List, Item, Note, Paragraph, Heading, Code, Html, Rule, Table, Nothing }
+
+pub struct Node {
+    sort: Sort,
+    kids: Vec<u64>,
+    /// Lines of a leaf block, without the markers of the blocks around it.
+    text: Vec<u8>,
+    /// List: its first number. Item: the column of its content. Heading: its
+    /// level. Code: the length of its fence, 0 if indented. Html: how it ends
+    /// (`HTML_ENDS`), or 0 for a blank line.
+    number: u64,
+    /// List: its marker. Code: the character of its fence.
+    mark: u8,
+    /// Code: the indent of its fence.
+    indent: u64,
+    /// Code: what the fence says about it. Note: its name.
+    label: str,
+    /// Item or paragraph: 1 = open task, 2 = done.
+    task: u8,
+    /// Quote: its kind, 1 + index into `ALERTS`.
+    alert: u64,
+    /// List: with paragraphs. Any: its last line is blank.
+    loose: bool,
+    blank: bool,
+    /// Table: the alignment of each column (0, `l`, `c`, `r`).
+    columns: Vec<u8>,
+}
+
+pub struct Target { url: str, title: str }
+
+pub struct Document {
+    nodes: Vec<Node>,
+    links: Map<str, Target>,
+    /// Names of the footnotes, as in `label_key`.
+    notes: Map<str, bool>,
+    /// The open blocks, from the document down.
+    spine: Vec<u64>,
+}
+
+pub const ALERTS: [str; 5] = ["note", "tip", "important", "warning", "caution"]
+priv const HTML_ENDS: [str; 9] = ["", "</pre>", "</style>", "</script>", "</textarea>", "-->", "?>", "]]>", ">"]
+priv const HTML_BLOCKS: [str; 62] = [
+    "address", "article", "aside", "base", "basefont", "blockquote", "body", "caption", "center", "col", "colgroup", "dd", "details",
+    "dialog", "dir", "div", "dl", "dt", "fieldset", "figcaption", "figure", "footer", "form", "frame", "frameset", "h1", "h2", "h3", "h4",
+    "h5", "h6", "head", "header", "hr", "html", "iframe", "legend", "li", "link", "main", "menu", "menuitem", "nav", "noframes", "ol",
+    "optgroup", "option", "p", "param", "search", "section", "summary", "table", "tbody", "td", "tfoot", "th", "thead", "title", "tr",
+    "track", "ul",
+]
+
+/// A place in a line. `spare`: columns left of a tab that a marker took a
+/// part of.
+@derive(Copy)
+priv struct Spot { at: u64, column: u64, spare: u64 }
+
+/// The white space from here: its width, and where it ends.
+priv fn Spot.indent(p: Spot, line: [u8]) -> (u64, u64) {
+    let width = p.spare
+    let at = p.at
+    let column = p.column
+    while at < line.len() && is_blank_byte(line[at]) {
+        let w: u64 = if line[at] == '\t' { 4 - column % 4 } else { 1 }
+        width += w
+        column += w
+        at += 1
+    }
+    (width, at)
+}
+
+/// Goes over up to `n` columns of white space.
+priv fn Spot.skip(mut p: Spot, line: [u8], n: u64) {
+    let left = n
+    while left > 0 {
+        if p.spare > 0 {
+            let w = std.num.min(p.spare, left)
+            p.spare -= w
+            left -= w
+        } else if p.at < line.len() && is_blank_byte(line[p.at]) {
+            p.spare = if line[p.at] == '\t' { 4 - p.column % 4 } else { 1 }
+            p.column += p.spare
+            p.at += 1
+        } else { return }
+    }
+}
+
+/// Goes over `n` bytes that are not white space.
+priv fn Spot.step(mut p: Spot, n: u64) {
+    p.at += n
+    p.column += n
+}
+
+priv fn Spot.skip_all(mut p: Spot, line: [u8]) { p.skip(line, 0xFFFFFFFF) }
+
+@inline
+priv fn is_blank_byte(c: u8) -> bool { c == ' ' || c == '\t' }
+
+priv fn node(sort: Sort) -> Node {
+    Node { sort, kids: [], text: [], number: 0, mark: 0, indent: 0, label: "", task: 0, alert: 0, loose: false, blank: false, columns: [] }
+}
+
+/// Parses `src`, which has no `\r`.
+pub fn blocks(src: [u8]) -> Document {
+    let d = Document { nodes: [node(.Document)], links: Map.new(), notes: Map.new(), spine: [0] }
+    let at: u64 = 0
+    while at < src.len() {
+        let end = find_byte(src, at, '\n')
+        d.line(src[at..end], end < src.len())
+        at = end + 1
+    }
+    d.close_to(0)
+    d
+}
+
+priv fn Document.tip(d: Document) -> u64 { d.spine[d.spine.len() - 1] }
+
+/// Adds a block after the last one and opens it.
+priv fn Document.add(mut d: Document, sort: Sort) -> u64 {
+    // Only a list holds items, and it holds nothing else.
+    while true {
+        let s = d.nodes[d.tip()].sort
+        let fits = match s { .Document | .Quote | .Item | .Note => sort != .Item, .List => sort == .Item, _ => false }
+        if fits { break }
+        d.close_to(d.spine.len() - 1)
+    }
+    let i = d.nodes.len()
+    let parent = d.tip()
+    d.nodes[parent].kids.push(i)
+    d.nodes.push(node(sort))
+    d.spine.push(i)
+    i
+}
+
+/// Closes open blocks until `depth` are left.
+priv fn Document.close_to(mut d: Document, depth: u64) {
+    while d.spine.len() > depth {
+        let i = d.tip()
+        d.spine.truncate(d.spine.len() - 1)
+        match d.nodes[i].sort {
+            .Paragraph => {
+                if d.nodes[i].task == 0 { d.definitions(i) }
+                if d.nodes[i].text.len() == 0 && d.nodes[i].task == 0 { d.nodes[i].sort = .Nothing }
+            },
+            .Code => if d.nodes[i].number == 0 {
+                // Blank lines at the end are not part of indented code.
+                let end = d.nodes[i].text.view_of().trim_ascii_end().len()
+                let end = line_end(d.nodes[i].text, end)
+                d.nodes[i].text.truncate(end)
+            },
+            .List => d.nodes[i].loose = d.is_loose(i),
+            _ => (),
+        }
+    }
+}
+
+/// Whether blank lines separate the items of a list, or the blocks in one.
+priv fn Document.is_loose(d: Document, list: u64) -> bool {
+    let items = d.nodes[list].kids
+    for n in 0..items.len() {
+        let more = n + 1 < items.len()
+        if more && d.ends_blank(items[n]) { return true }
+        let kids = d.nodes[items[n]].kids
+        for k in 0..kids.len() { if (more || k + 1 < kids.len()) && d.ends_blank(kids[k]) { return true } }
+    }
+    false
+}
+
+priv fn Document.ends_blank(d: Document, i: u64) -> bool {
+    let n = i
+    while !d.nodes[n].blank {
+        let is_list = d.nodes[n].sort == .List || d.nodes[n].sort == .Item
+        if !is_list || d.nodes[n].kids.len() == 0 { return false }
+        n = d.nodes[n].kids[d.nodes[n].kids.len() - 1]
+    }
+    true
+}
+
+/// Notes on the open blocks whether their last line is blank.
+priv fn Document.mark_blank(mut d: Document, blank: bool, fresh_item: bool) {
+    let tip = d.tip()
+    let kids = d.nodes[tip].kids.len()
+    if blank && kids > 0 {
+        let last = d.nodes[tip].kids[kids - 1]
+        d.nodes[last].blank = true
+    }
+    let sort = d.nodes[tip].sort
+    let counts = blank && sort != .Quote && !(sort == .Code && d.nodes[tip].number > 0) && !(sort == .Item && kids == 0 && fresh_item)
+    for n in 0..d.spine.len() {
+        let i = d.spine[n]
+        d.nodes[i].blank = counts
+    }
+}
+
+/// Takes in one line, without its line break. `ended`: it has one.
+priv fn Document.line(mut d: Document, line: [u8], ended: bool) {
+    let p = Spot { at: 0, column: 0, spare: 0 }
+    // Which open blocks go on?
+    let depth: u64 = 1
+    while depth < d.spine.len() {
+        let i = d.spine[depth]
+        let (indent, next) = p.indent(line)
+        let blank = next == line.len()
+        match d.nodes[i].sort {
+            .Quote => {
+                if indent > 3 || blank || line[next] != '>' { break }
+                p.skip(line, indent)
+                p.step(1)
+                p.skip(line, 1)
+            },
+            .Item => {
+                if blank && d.nodes[i].kids.len() == 0 { break }
+                if blank { p.skip_all(line) } else if indent >= d.nodes[i].number { p.skip(line, d.nodes[i].number) } else { break }
+            },
+            .Note => if blank { p.skip_all(line) } else if indent >= 4 { p.skip(line, 4) } else { break },
+            .Paragraph | .Table => if blank { break },
+            .Code => {
+                let fence = d.nodes[i].number
+                if fence == 0 {
+                    if indent >= 4 { p.skip(line, 4) } else if blank { p.skip_all(line) } else { break }
+                } else {
+                    if indent < 4 && !blank && is_closing_fence(line[next..], d.nodes[i].mark, fence) {
+                        d.close_to(depth)
+                        return d.mark_blank(false, false)
+                    }
+                    p.skip(line, std.num.min(indent, d.nodes[i].indent))
+                }
+            },
+            .Html => if blank && d.nodes[i].number == 0 { break },
+            _ => (),
+        }
+        depth += 1
+    }
+    let whole = depth == d.spine.len()
+    // Which blocks start here?
+    let started = false
+    let fresh_item = false
+    let is_leaf = whole && (d.nodes[d.tip()].sort == .Code || d.nodes[d.tip()].sort == .Html)
+    while !is_leaf {
+        let (indent, next) = p.indent(line)
+        if next == line.len() { break }
+        let tip = d.nodes[d.tip()].sort
+        // The line goes on with a paragraph, or with one that does not have
+        // the markers of the blocks around it on this line.
+        let in_text = !started && tip == .Paragraph
+        let in_table = !started && whole && tip == .Table
+        let rest = line[next..]
+        if in_text && whole && d.table(line, p, indent, next) { return d.mark_blank(false, false) }
+        if indent >= 4 {
+            if in_text || in_table { break }
+            d.close_to(depth)
+            let _ = d.add(.Code)
+            p.skip(line, 4)
+            is_leaf = true
+            break
+        }
+        let c = rest[0]
+        if c == '[' && rest.starts_with(b"[^") && label(rest, 2, false) is .Some(name) && name.end < rest.len() && rest[name.end] == ':' {
+            d.close_to(depth)
+            // A footnote does not hold another one.
+            if d.nodes[d.tip()].sort == .List { d.close_to(depth - 1) }
+            if d.nodes[d.tip()].sort == .Note { d.close_to(d.spine.len() - 1) }
+            let _ = d.notes.ensure(label_key(name.text), true)
+            let i = d.add(.Note)
+            d.nodes[i].label = name.text
+            p.skip(line, indent)
+            p.step(name.end + 1)
+            p.skip_all(line)
+            depth = d.spine.len()
+            started = true
+            continue
+        }
+        if c == '>' {
+            d.close_to(depth)
+            let i = d.add(.Quote)
+            p.skip(line, indent)
+            p.step(1)
+            p.skip(line, 1)
+            depth = d.spine.len()
+            started = true
+            let kind = alert_kind(line[p.at..])
+            if kind > 0 {
+                d.nodes[i].alert = kind
+                // The next line may go on as if this were a paragraph.
+                let _ = d.add(.Paragraph)
+                return d.mark_blank(false, false)
+            }
+            continue
+        }
+        if c == '#' {
+            let level: u64 = 0
+            while level < rest.len() && rest[level] == '#' { level += 1 }
+            if level <= 6 && (level == rest.len() || is_blank_byte(rest[level])) {
+                d.close_to(depth)
+                let i = d.add(.Heading)
+                d.nodes[i].number = level
+                d.nodes[i].text.push_bytes(heading_text(rest[level..]))
+                d.close_to(d.spine.len() - 1)
+                return d.mark_blank(false, false)
+            }
+        }
+        if c == '`' || c == '~' {
+            let n: u64 = 0
+            while n < rest.len() && rest[n] == c { n += 1 }
+            if n >= 3 && (c == '~' || find_byte(rest, n, '`') == rest.len()) {
+                d.close_to(depth)
+                let i = d.add(.Code)
+                d.nodes[i].number = n
+                d.nodes[i].mark = c
+                d.nodes[i].indent = indent
+                d.nodes[i].label = unescaped(rest[n..].trim_ascii())
+                return d.mark_blank(false, false)
+            }
+        }
+        if c == '<' {
+            let kind = html_start(rest)
+            if kind == NO_HTML && !in_text && !in_table && html_tag(rest) is .Some(end) && is_blank(rest[end..]) { kind = 0 }
+            if kind != NO_HTML {
+                d.close_to(depth)
+                let i = d.add(.Html)
+                d.nodes[i].number = kind
+                is_leaf = true
+                break
+            }
+        }
+        if in_text && whole && underline(rest) is .Some(level) {
+            let i = d.tip()
+            if d.nodes[i].task == 0 { d.definitions(i) }
+            if d.nodes[i].text.len() > 0 {
+                d.nodes[i].sort = .Heading
+                d.nodes[i].number = level
+                d.close_to(d.spine.len() - 1)
+                return d.mark_blank(false, false)
+            }
+        }
+        if is_rule(rest) {
+            d.close_to(depth)
+            let _ = d.add(.Rule)
+            d.close_to(d.spine.len() - 1)
+            return d.mark_blank(false, false)
+        }
+        let marker = list_marker(rest)
+        if marker is .Some(m) {
+            // An empty item, or a list that does not start with 1, does not
+            // end a paragraph.
+            let empty = is_blank(rest[m.size..])
+            if in_text && whole && (empty || m.number != 1) { break }
+            d.close_to(depth)
+            if d.nodes[d.tip()].sort == .Paragraph { d.close_to(d.spine.len() - 1) }
+            if !(d.nodes[d.tip()].sort == .List && d.nodes[d.tip()].mark == m.mark) {
+                let list = d.add(.List)
+                d.nodes[list].mark = m.mark
+                d.nodes[list].number = m.number
+            }
+            let i = d.add(.Item)
+            p.skip(line, indent)
+            p.step(m.size)
+            let (after, _) = p.indent(line)
+            let pad = if empty || after > 4 { 1 } else { after }
+            p.skip(line, pad)
+            d.nodes[i].number = indent + m.size + pad
+            depth = d.spine.len()
+            started = true
+            fresh_item = true
+            // The text of a task is a paragraph, whatever it looks like.
+            let (_, at) = p.indent(line)
+            let task = if after > 4 { 0 } else { task_state(line[at..], ended) }
+            if task > 0 {
+                p.skip_all(line)
+                p.step(3)
+                if is_blank(line[p.at..]) {
+                    d.nodes[i].task = task
+                } else {
+                    let text = d.add(.Paragraph)
+                    d.nodes[text].task = task
+                    p.skip_all(line)
+                    d.nodes[text].text.push_bytes(line[p.at..])
+                }
+                return d.mark_blank(false, false)
+            }
+            continue
+        }
+        break
+    }
+    let (_, next) = p.indent(line)
+    let blank = next == line.len()
+    let tip = d.tip()
+    if !started && !whole && !blank && !is_leaf && d.nodes[tip].sort == .Paragraph {
+        d.nodes[tip].append_line(p, line)
+        return d.mark_blank(false, false)
+    }
+    if !is_leaf || !whole { d.close_to(if is_leaf { d.spine.len() } else { depth }) }
+    if is_leaf {
+        let i = d.tip()
+        for _ in 0..p.spare { d.nodes[i].text.push(' ') }
+        d.nodes[i].text.push_bytes(line[p.at..])
+        if ended { d.nodes[i].text.push('\n') }
+        if d.nodes[i].sort == .Html && d.nodes[i].number > 0 && find(line, std.bytes.of_str(HTML_ENDS[d.nodes[i].number]), 0) is .Some(_) { d.close_to(d.spine.len() - 1) }
+    } else if !blank {
+        let i = d.tip()
+        match d.nodes[i].sort {
+            .Paragraph => d.nodes[i].append_line(p, line),
+            .Table => if line[next..].trim_ascii() == b"|" {
+                d.close_to(d.spine.len() - 1)
+                d.paragraph(line[next..])
+            } else { d.nodes[i].append_line(p, line) },
+            _ => d.paragraph(line[next..]),
+        }
+    }
+    d.mark_blank(blank, fresh_item)
+}
+
+priv fn Document.paragraph(mut d: Document, text: [u8]) {
+    let i = d.add(.Paragraph)
+    d.nodes[i].text.push_bytes(text)
+}
+
+priv fn Node.append_line(mut n: Node, p: Spot, line: [u8]) {
+    if n.text.len() > 0 { n.text.push('\n') }
+    n.text.push_bytes(line[p.at..])
+}
+
+/// Turns the last line of the open paragraph into the head of a table, if
+/// `line` is the row under a head.
+priv fn Document.table(mut d: Document, line: [u8], p: Spot, indent: u64, next: u64) -> bool {
+    if indent > 3 { return false }
+    let c = line[next]
+    if c != '|' && c != '-' && c != ':' { return false }
+    let i = d.tip()
+    let text = d.nodes[i].text.view_of()
+    let from = text.len()
+    while from > 0 && text[from - 1] != '\n' { from -= 1 }
+    let head = text[from..]
+    if from > 0 && !head.trim_ascii_start().starts_with(b"|") { return false }
+    let Some(columns) = alignments(line[next..]) else { return false }
+    if columns.len() != head_columns(head) { return false }
+    let first = head.to_vec()
+    let task = d.nodes[i].task
+    if from > 0 {
+        d.nodes[i].text.truncate(from - 1)
+    } else {
+        d.nodes[i].text.clear()
+        d.nodes[i].task = 0
+    }
+    d.close_to(d.spine.len() - 1)
+    let t = d.add(.Table)
+    d.nodes[t].text = move first
+    d.nodes[t].columns = move columns
+    if from == 0 { d.nodes[t].task = task }
+    true
+}
+
+/// The number of cells in the head of a table; 0 without a `|`.
+priv fn head_columns(head: [u8]) -> u64 {
+    let pipes: u64 = 0
+    let last: u64 = 0
+    for i in 0..head.len() { if head[i] == '|' && (i == 0 || head[i - 1] != '\\') { pipes += 1; last = i } }
+    if pipes == 0 { return 0 }
+    let n = pipes + 1
+    if head.trim_ascii_start().starts_with(b"|") { n -= 1 }
+    if is_blank(head[last + 1..]) { n -= 1 }
+    n
+}
+
+/// The columns of the row under a table's head.
+priv fn alignments(row: [u8]) -> Option<Vec<u8>> {
+    let columns: Vec<u8> = []
+    let align: u8 = 0
+    let at_start = true
+    let found_pipe = row.starts_with(b"|")
+    let found_line = false
+    let line_in_column = false
+    for c in if found_pipe { row[1..] } else { row } {
+        match c {
+            ' ' => (),
+            ':' => {
+                if at_start { align = 'l' } else if align == 'l' { align = 'c' } else if align == 0 { align = 'r' }
+                at_start = false
+            },
+            '-' => {
+                at_start = false
+                found_line = true
+                line_in_column = true
+            },
+            '|' => {
+                if !line_in_column { return .None }
+                columns.push(align)
+                found_pipe = true
+                at_start = true
+                align = 0
+                line_in_column = false
+            },
+            _ => return .None,
+        }
+    }
+    if !at_start { columns.push(align) }
+    if found_pipe && found_line { .Some(move columns) } else { .None }
+}
+
+/// The text of a `#` heading: without the `#`s that close it.
+priv fn heading_text(s: [u8]) -> [u8] {
+    let t = s.trim_ascii()
+    let end = t.len()
+    while end > 0 && t[end - 1] == '#' { end -= 1 }
+    if end == 0 { return t[..0] }
+    if end < t.len() && is_blank_byte(t[end - 1]) { t[..end].trim_ascii_end() } else { t }
+}
+
+priv fn is_closing_fence(s: [u8], mark: u8, n: u64) -> bool {
+    let i: u64 = 0
+    while i < s.len() && s[i] == mark { i += 1 }
+    i >= n && is_blank(s[i..])
+}
+
+/// The level of the heading that `s` underlines.
+priv fn underline(s: [u8]) -> Option<u64> {
+    if s[0] != '=' && s[0] != '-' { return .None }
+    let i: u64 = 0
+    while i < s.len() && s[i] == s[0] { i += 1 }
+    if !is_blank(s[i..]) { .None } else if s[0] == '=' { .Some(1) } else { .Some(2) }
+}
+
+priv fn is_rule(s: [u8]) -> bool {
+    if s[0] != '*' && s[0] != '-' && s[0] != '_' { return false }
+    let n: u64 = 0
+    for c in s { if c == s[0] { n += 1 } else if !is_blank_byte(c) { return false } }
+    n >= 3
+}
+
+@derive(Copy)
+priv struct Marker { mark: u8, number: u64, size: u64 }
+
+/// A list marker. A bullet has number 1.
+priv fn list_marker(s: [u8]) -> Option<Marker> {
+    let i: u64 = 0
+    let number: u64 = 0
+    while i < s.len() && i < 9 && std.text.is_ascii_digit(s[i]) {
+        number = number * 10 + (s[i] - '0').to_u64()
+        i += 1
+    }
+    if i == s.len() { return .None }
+    let c = s[i]
+    if i == 0 { if c != '-' && c != '+' && c != '*' { return .None } } else if c != '.' && c != ')' { return .None }
+    if i + 1 < s.len() && !is_blank_byte(s[i + 1]) { return .None }
+    .Some(Marker { mark: c, number: if i == 0 { 1 } else { number }, size: i + 1 })
+}
+
+/// `[ ]` or `[x]` at the start of an item: 1 or 2.
+priv fn task_state(s: [u8], ended: bool) -> u8 {
+    if s.len() < 3 || s[0] != '[' || s[2] != ']' || !(if s.len() == 3 { ended } else { is_blank_byte(s[3]) }) { return 0 }
+    if is_blank_byte(s[1]) { 1 } else if s[1] == 'x' || s[1] == 'X' { 2 } else { 0 }
+}
+
+priv fn alert_kind(s: [u8]) -> u64 {
+    if !s.starts_with(b"[!") { return 0 }
+    let end = find_byte(s, 2, ']')
+    if end == s.len() || !is_blank(s[end + 1..]) { return 0 }
+    let name = lower(s[2..end])
+    for i in 0..ALERTS.len() { if ALERTS[i] == name { return i + 1 } }
+    0
+}
+
+priv const NO_HTML: u64 = 99
+
+/// How the HTML block that starts with `s` ends (`Node.number`), or
+/// `NO_HTML`. Without the last kind, any single tag, which does not end a
+/// paragraph.
+priv fn html_start(s: [u8]) -> u64 {
+    let end: u64 = 1
+    if s.starts_with(b"<!--") { return 5 }
+    if s.starts_with(b"<?") { return 6 }
+    if s.starts_with(b"<![CDATA[") { return 7 }
+    if s.len() > 2 && s[1] == '!' && std.text.is_ascii_alpha(s[2]) { return 8 }
+    while end < s.len() && std.text.is_ascii_alpha(s[end]) { end += 1 }
+    let is_end = end == s.len() || is_blank_byte(s[end]) || s[end] == '>'
+    match lower(s[1..end]) {
+        "pre" => if is_end { return 1 },
+        "style" => if is_end { return 2 },
+        "script" => if is_end { return 3 },
+        "textarea" => if is_end { return 4 },
+        _ => (),
+    }
+    let from: u64 = if s.len() > 1 && s[1] == '/' { 2 } else { 1 }
+    end = from
+    while end < s.len() && std.text.is_ascii_alnum(s[end]) { end += 1 }
+    if end - from > 10 || !(end == s.len() || is_blank_byte(s[end]) || s[end] == '>' || s[end..].starts_with(b"/>")) { return NO_HTML }
+    let name = lower(s[from..end])
+    for tag in HTML_BLOCKS { if tag == name { return 0 } }
+    NO_HTML
+}
+
+/// The end of the tag that `s` starts with.
+pub fn html_tag(s: [u8]) -> Option<u64> {
+    let closing = s.len() > 1 && s[1] == '/'
+    let i: u64 = if closing { 2 } else { 1 }
+    if i >= s.len() || !std.text.is_ascii_alpha(s[i]) { return .None }
+    while i < s.len() && (std.text.is_ascii_alnum(s[i]) || s[i] == '-') { i += 1 }
+    while !closing {
+        let from = i
+        i = after_space(s, i)
+        if i >= s.len() { return .None }
+        if s[i] == '/' || s[i] == '>' { break }
+        let c = s[i]
+        if i == from || !(std.text.is_ascii_alpha(c) || c == '_' || c == ':') { return .None }
+        while i < s.len() && (std.text.is_ascii_alnum(s[i]) || s[i] == '_' || s[i] == ':' || s[i] == '.' || s[i] == '-') { i += 1 }
+        let value = after_space(s, i)
+        if value >= s.len() || s[value] != '=' { continue }
+        i = after_space(s, value + 1)
+        if i >= s.len() { return .None }
+        if s[i] == '"' || s[i] == '\'' {
+            i = find_byte(s, i + 1, s[i]) + 1
+            if i > s.len() { return .None }
+        } else {
+            let start = i
+            while i < s.len() && !std.bytes.is_space(s[i]) && s[i] != '"' && s[i] != '\'' && s[i] != '=' && s[i] != '<' && s[i] != '>' && s[i] != '`' { i += 1 }
+            if i == start { return .None }
+        }
+    }
+    i = after_space(s, i)
+    if !closing && i < s.len() && s[i] == '/' { i += 1 }
+    if i < s.len() && s[i] == '>' { .Some(i + 1) } else { .None }
+}
+
+pub fn after_space(s: [u8], at: u64) -> u64 {
+    let i = at
+    while i < s.len() && std.bytes.is_space(s[i]) { i += 1 }
+    i
+}
+
+/// Takes the link definitions off the start of a paragraph.
+priv fn Document.definitions(mut d: Document, i: u64) {
+    let from: u64 = 0
+    while true {
+        let s = d.nodes[i].text.view_of()[from..]
+        let Some(found) = definition(s) else { break }
+        let Definition { end, name, target } = found
+        from += end
+        if !d.links.contains(name) { let _ = d.links.ensure(move name, move target) }
+    }
+    if from > 0 { d.nodes[i].text = d.nodes[i].text.view_of()[from..].to_vec() }
+    if is_blank(d.nodes[i].text) { d.nodes[i].text.clear() }
+}
+
+priv struct Definition { end: u64, name: str, target: Target }
+
+priv fn definition(s: [u8]) -> Option<Definition> {
+    let start = trimmed_start(s)
+    if start >= s.len() || s[start] != '[' { return .None }
+    let Some(name) = label(s[start..], 1, true) else { return .None }
+    let i = start + name.end
+    if i >= s.len() || s[i] != ':' { return .None }
+    let i = after_break(s, i + 1) ?? return .None
+    let Some(to) = destination(s, i) else { return .None }
+    if to.end == i { return .None }
+    let url = unescaped(s[to.from..to.to])
+    // The title must end its line. If it does not, the definition may still
+    // end before it.
+    let next = after_break(s, to.end) ?? s.len()
+    if next > to.end && next < s.len() && title(s, next) is .Some(t) {
+        let end = find_byte(s, t.end, '\n')
+        if is_blank(s[t.end..end]) {
+            return .Some(Definition { end: std.num.min(end + 1, s.len()), name: label_key(name.text), target: Target { url, title: unescaped_title(s[t.from..t.to]) } })
+        }
+    }
+    let end = find_byte(s, to.end, '\n')
+    if !is_blank(s[to.end..end]) { return .None }
+    .Some(Definition { end: std.num.min(end + 1, s.len()), name: label_key(name.text), target: Target { url, title: "" } })
+}
+
+/// After white space with at most one line break.
+priv fn after_break(s: [u8], at: u64) -> Option<u64> {
+    let i = after_space(s, at)
+    if s[at..i].count_byte('\n') > 1 { .None } else { .Some(i) }
+}
+
+/// A part of a text: its content, and where it ends with its marks.
+@derive(Copy)
+pub struct Inner { from: u64, to: u64, end: u64 }
+
+/// The URL of a link that starts at `at`.
+pub fn destination(s: [u8], at: u64) -> Option<Inner> {
+    let i = at
+    if i < s.len() && s[i] == '<' {
+        i += 1
+        while i < s.len() {
+            match s[i] {
+                '\n' | '<' => return .None,
+                '>' => return .Some(Inner { from: at + 1, to: i, end: i + 1 }),
+                '\\' => if i + 1 < s.len() && is_ascii_mark(s[i + 1]) { i += 1 },
+                _ => (),
+            }
+            i += 1
+        }
+        return .None
+    }
+    let nest: u64 = 0
+    while i < s.len() && s[i] > ' ' {
+        match s[i] {
+            '(' => { if nest > 32 { return .None }; nest += 1 },
+            ')' => { if nest == 0 { break }; nest -= 1 },
+            '\\' => if i + 1 < s.len() && is_ascii_mark(s[i + 1]) { i += 1 },
+            _ => (),
+        }
+        i += 1
+    }
+    if nest != 0 { .None } else { .Some(Inner { from: at, to: i, end: i }) }
+}
+
+/// The title of a link that starts at `at`.
+pub fn title(s: [u8], at: u64) -> Option<Inner> {
+    if at >= s.len() { return .None }
+    let close: u8 = match s[at] { '"' => '"', '\'' => '\'', '(' => ')', _ => return .None }
+    let i = at + 1
+    while i < s.len() {
+        let c = s[i]
+        if c == close { return .Some(Inner { from: at + 1, to: i, end: i + 1 }) }
+        if c == '(' && close == ')' { return .None }
+        if c == '\n' && is_blank(s[i + 1..find_byte(s, i + 1, '\n')]) { return .None }
+        i += if c == '\\' && i + 1 < s.len() && s[i + 1] != '\n' { 2 } else { 1 }
+    }
+    .None
+}
+
+/// A title, without the white space at the start of its lines.
+pub fn unescaped_title(s: [u8]) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let at: u64 = 0
+    while at < s.len() {
+        let end = line_end(s, at)
+        out.push_bytes(if at == 0 { s[..end] } else { s[at + trimmed_start(s[at..end])..end] })
+        at = end
+    }
+    unescaped(out.view_of())
+}
+
+/// The text of a link label, and its end after the `]`.
+pub struct Label { text: str, end: u64 }
+
+/// The label that starts at `at`, after its bracket. White space in it counts
+/// as one space.
+pub fn label(s: [u8], at: u64, breaks: bool) -> Option<Label> {
+    let out = std.bytes.Bytes.new()
+    let i = at
+    let size: u64 = 0
+    while i < s.len() && s[i] != ']' {
+        let c = s[i]
+        if c == '[' || size >= 1000 { return .None }
+        if std.bytes.is_space(c) {
+            let end = after_space(s, i)
+            if s[i..end].count_byte('\n') > if breaks { 1 } else { 0 } { return .None }
+            if out.len() > 0 { out.push_byte(' ') }
+            size += end - i
+            i = end
+            continue
+        }
+        if c == '\\' && i + 1 < s.len() && is_ascii_mark(s[i + 1]) {
+            out.push_byte(c)
+            i += 1
+        }
+        out.push_byte(s[i])
+        size += 1
+        i += 1
+    }
+    let text = out.into_str_lossy().trim()
+    if i >= s.len() || text == "" { .None } else { .Some(Label { text, end: i + 1 }) }
+}
+
+/// A label for lookup: labels match without regard to case.
+pub fn label_key(text: str) -> str { std.text.lower(text) }
+
+pub fn is_ascii_mark(c: u8) -> bool { c > ' ' && c < 127 && !std.text.is_ascii_alnum(c) }
+
+/// Text with its backslash escapes and entities applied.
+pub fn unescaped(s: [u8]) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let i: u64 = 0
+    while i < s.len() {
+        if s[i] == '\\' && i + 1 < s.len() && is_ascii_mark(s[i + 1]) {
+            out.push_byte(s[i + 1])
+            i += 2
+            continue
+        }
+        if s[i] == '&' && entity(mut out, s[i..]) is .Some(n) {
+            i += n
+            continue
+        }
+        out.push_byte(s[i])
+        i += 1
+    }
+    out.into_str_lossy()
+}
+
+/// Writes the character that the entity at the start of `s` names; its length.
+pub fn entity(mut out: std.bytes.Bytes, s: [u8]) -> Option<u64> {
+    let i: u64 = 1
+    if s.len() > 2 && s[1] == '#' {
+        let hex = s[2] == 'x' || s[2] == 'X'
+        i = if hex { 3 } else { 2 }
+        let from = i
+        let limit: u64 = if hex { 6 } else { 7 }
+        let n: u32 = 0
+        while i < s.len() && i - from < limit && (std.text.is_ascii_digit(s[i]) || hex && std.text.is_ascii_hexdigit(s[i])) {
+            let c = std.text.ascii_lower(s[i])
+            n = if hex { n * 16 + if c >= 'a' { c - 'a' + 10 } else { c - '0' }.to_u32() } else { n * 10 + (c - '0').to_u32() }
+            i += 1
+        }
+        if i == from || i >= s.len() || s[i] != ';' { return .None }
+        let _ = out.push_scalar(if n == 0 || n > 0x10FFFF || n >= 0xD800 && n < 0xE000 { 0xFFFD } else { n })
+        return .Some(i + 1)
+    }
+    while i < s.len() && i < 40 && std.text.is_ascii_alnum(s[i]) { i += 1 }
+    if i >= s.len() || s[i] != ';' { return .None }
+    if named_character(mut out, s[1..i]) { .Some(i + 1) } else { .None }
+}

@@ -2,13 +2,17 @@
 
 Known gaps after the speed, image and highlighting work on `perf/fast-preview`, and the plan
 for formats beyond notebooks.
+Peek 0.2.0 is written in Blood (`blood/`). Items done before it name files and commits of the
+Rust and Swift version, which is in the Git history up to `86bc191`. There is no iOS version.
+
 Tick an item when it is done; add the commit.
 
 Effort: **S** = hours, **M** = a day or two, **L** = more.
 
 ## Not yet verified
 
-- [ ] **iOS.** The preview and thumbnail extensions build. Check both in Files on a device.
+- [ ] **Release of the Blood version.** Developer ID signing, notarization and the CI workflows
+  were not run yet.
 - [ ] **Re-review of the last fixes.** Fable reviewed the last four feature commits (`1f6b195` to
   `12a08c3`). The fixes after that review (`4b75402`, `964f2c9`) are not re-reviewed.
 - [x] **`main` branch.** Created at the tip of `perf/fast-preview` (`3164ecb`).
@@ -245,14 +249,13 @@ pipeline, KaTeX, the web view). What is missing is a way in for each format.
   first part's next rendering update; on "parsed" alone the first screen is still blank.
   Fallback 100 ms after "parsed", for a view that gets no rendering updates off screen.
   WebKit start-up (about 60–80 ms) is still the floor.
-- [ ] **Finder and iOS Files.** Check first paint and the extension's memory use with a
+- [ ] **Finder.** Check first paint and the extension's memory use with a
   128 MB file. The first-paint check uses a WebKit harness. Format precedence checks use
   `qlmanage`.
 
 ## Engineering
 
-- [ ] **Harnesses into the repo.** The Swift harnesses for image loading and security checks
-  live in a scratch folder. The end-to-end timing harness is in `scripts/timing`.
+- [ ] **End-to-end timing harness.** The old one linked PeekKit and went with it.
 - [x] **CI** (`237809d`). GitHub Actions runs the Rust tests and builds the macOS
   targets without signing. The tests and build passed locally.
 - [x] **Third-party notices.** `scripts/notices.sh` (cargo-about, two-face's syntax list, KaTeX,

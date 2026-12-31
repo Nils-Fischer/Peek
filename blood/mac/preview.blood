@@ -1,0 +1,491 @@
+/// The Quick Look preview extension (`PeekPreview.appex`): shows a file as a
+/// page in a WKWebView.
+///
+/// The page is served from memory through the `peek://` scheme. The answer to
+/// the page request starts with the document's first part; each later part
+/// goes to the same answer as soon as it is rendered. WebKit shows HTML as it
+/// arrives, so no script adds the parts, and the page's CSP stays as it is.
+namespace peek.preview
+
+priv const PAGE: str = "peek://local/index.html"
+priv const ASSETS: str = "peek://local/_peek/"
+priv const IMAGES: str = "peek://local/_img/"
+/// NSURLErrorResourceUnavailable, NSURLErrorFileDoesNotExist.
+priv const UNAVAILABLE: i64 = -1008
+priv const MISSING: i64 = -1100
+
+pub extern service Web {
+    @objc_class("NSViewController") fn controller_class() -> objc.ObjcClass;
+    @objc_class("WKWebView") fn view_class() -> objc.ObjcClass;
+    @objc_class("WKWebViewConfiguration") fn configuration_class() -> objc.ObjcClass;
+    @objc_class("WKWebsiteDataStore") fn store_class() -> objc.ObjcClass;
+    @objc_class("NSURLRequest") fn request_class() -> objc.ObjcClass;
+    @objc_class("NSURLResponse") fn response_class() -> objc.ObjcClass;
+    @objc_class("NSWorkspace") fn workspace_class() -> objc.ObjcClass;
+    @objc("setView:") fn set_view(controller: peek.mac.Obj, view: peek.mac.Obj);
+    @objc("view") fn view(controller: peek.mac.Obj) -> peek.mac.Obj;
+    @objc("setPreferredContentSize:") fn set_size(controller: peek.mac.Obj, move size: objc.CgSize);
+    @objc("nonPersistentDataStore") fn store(cls: objc.ObjcClass) -> peek.mac.Obj;
+    @objc("setWebsiteDataStore:") fn set_store(configuration: peek.mac.Obj, store: peek.mac.Obj);
+    @objc("setURLSchemeHandler:forURLScheme:") fn set_scheme(configuration: peek.mac.Obj, handler: peek.mac.Obj, scheme: peek.mac.Obj);
+    @objc("userContentController") fn content(configuration: peek.mac.Obj) -> peek.mac.Obj;
+    @objc("addScriptMessageHandler:name:") fn add_messages(content: peek.mac.Obj, handler: peek.mac.Obj, name: peek.mac.Obj);
+    @objc("initWithFrame:configuration:") fn init_view(view: peek.mac.Obj, move frame: objc.CgRect, configuration: peek.mac.Obj) -> peek.mac.Obj;
+    @objc("setNavigationDelegate:") fn set_delegate(view: peek.mac.Obj, delegate: peek.mac.Obj);
+    @objc("navigationDelegate") fn delegate(view: peek.mac.Obj) -> Option<peek.mac.Obj>;
+    @objc("setAllowsMagnification:") fn set_magnification(view: peek.mac.Obj, on: u8);
+    @objc("requestWithURL:") fn request(cls: objc.ObjcClass, url: peek.mac.Obj) -> peek.mac.Obj;
+    @objc("loadRequest:") fn load(view: peek.mac.Obj, request: peek.mac.Obj) -> Option<peek.mac.Obj>;
+    // Requests, messages and navigations
+    @objc("request") fn request_of(o: peek.mac.Obj) -> peek.mac.Obj;
+    @objc("URL") fn url_of(request: peek.mac.Obj) -> Option<peek.mac.Obj>;
+    @objc("initWithURL:MIMEType:expectedContentLength:textEncodingName:")
+    fn init_response(response: peek.mac.Obj, url: peek.mac.Obj, mime: peek.mac.Obj, len: i64, encoding: Option<peek.mac.Obj>) -> peek.mac.Obj;
+    @objc("didReceiveResponse:") fn send_response(task: peek.mac.Obj, response: peek.mac.Obj);
+    @objc("length") fn length(data: peek.mac.Obj) -> u64;
+    @objc("didReceiveData:") fn send_data(task: peek.mac.Obj, data: peek.mac.Obj);
+    @objc("didFinish") fn finish(task: peek.mac.Obj);
+    @objc("didFailWithError:") fn fail(task: peek.mac.Obj, error: peek.mac.Obj);
+    @objc("body") fn body(message: peek.mac.Obj) -> peek.mac.Obj;
+    @objc("frameInfo") fn message_frame(message: peek.mac.Obj) -> peek.mac.Obj;
+    @objc("isKindOfClass:") fn is_kind(o: peek.mac.Obj, cls: objc.ObjcClass) -> u8;
+    @objc("targetFrame") fn target_frame(action: peek.mac.Obj) -> Option<peek.mac.Obj>;
+    @objc("isMainFrame") fn is_main_frame(frame: peek.mac.Obj) -> u8;
+    @objc("navigationType") fn navigation_type(action: peek.mac.Obj) -> i64;
+    @objc("sharedWorkspace") fn workspace(cls: objc.ObjcClass) -> peek.mac.Obj;
+    @objc("openURL:") fn open(workspace: peek.mac.Obj, url: peek.mac.Obj) -> u8;
+
+    @c_symbol("peek_load_view") fn load_view_cb() -> std.ffi.CFn<fn(peek.mac.Obj, objc.ObjcSel) -> ()>;
+    @c_symbol("peek_prepare") fn prepare_cb() -> std.ffi.CFn<fn(peek.mac.Obj, objc.ObjcSel, peek.mac.Obj, u64) -> ()>;
+    @c_symbol("peek_dealloc") fn dealloc_cb() -> std.ffi.CFn<fn(peek.mac.Obj, objc.ObjcSel) -> ()>;
+    @c_symbol("peek_start") fn start_cb() -> std.ffi.CFn<fn(peek.mac.Obj, objc.ObjcSel, peek.mac.Obj, peek.mac.Obj) -> ()>;
+    @c_symbol("peek_stop") fn stop_cb() -> std.ffi.CFn<fn(peek.mac.Obj, objc.ObjcSel, peek.mac.Obj, peek.mac.Obj) -> ()>;
+    @c_symbol("peek_message") fn message_cb() -> std.ffi.CFn<fn(peek.mac.Obj, objc.ObjcSel, peek.mac.Obj, peek.mac.Obj) -> ()>;
+    @c_symbol("peek_policy") fn policy_cb() -> std.ffi.CFn<fn(peek.mac.Obj, objc.ObjcSel, peek.mac.Obj, peek.mac.Obj, u64) -> ()>;
+    @c_symbol("peek_navigation") fn navigation_cb() -> std.ffi.CFn<fn(peek.mac.Obj, objc.ObjcSel, peek.mac.Obj, Option<peek.mac.Obj>) -> ()>;
+    @c_symbol("peek_navigation_failed") fn failed_cb() -> std.ffi.CFn<fn(peek.mac.Obj, objc.ObjcSel, peek.mac.Obj, Option<peek.mac.Obj>, peek.mac.Obj) -> ()>;
+    @c_symbol("peek_terminated") fn terminated_cb() -> std.ffi.CFn<fn(peek.mac.Obj, objc.ObjcSel, peek.mac.Obj) -> ()>;
+    @c_symbol("peek_render") fn render_cb() -> std.ffi.CFn<fn(u64) -> ()>;
+    @c_symbol("peek_deliver") fn deliver_cb() -> std.ffi.CFn<fn(u64) -> ()>;
+    @c_symbol("peek_give_up") fn give_up_cb() -> std.ffi.CFn<fn(u64) -> ()>;
+    @c_symbol("peek_drop") fn drop_cb() -> std.ffi.CFn<fn(u64) -> ()>;
+}
+
+/// What a page (`PeekPage`) knows. Used on the main thread only. Calls into
+/// WebKit are made outside `with_box_mut`: they may call back.
+priv struct Page {
+    /// Counts previews; the feed of an older one stops.
+    generation: u64,
+    /// Quick Look's completion block, until the first part shows. 0: called.
+    ready: u64,
+    /// Names the document in the page's messages.
+    token: str,
+    /// The load of this document. 0: none.
+    navigation: u64,
+    /// Loads that the policy lets through.
+    own_loads: u64,
+    /// Kept page requests that came before the document.
+    waiting: Vec<u64>,
+    /// The kept request that gets the parts. 0: none yet.
+    task: u64,
+    /// Parts that came before the request did.
+    buffered: Vec<std.bytes.Bytes>,
+    images: Map<str, peek.Image>,
+    has_document: bool,
+    /// The parts went to a request; none are kept for another.
+    served: bool,
+    ended: bool,
+}
+
+/// A file to render, for the background thread.
+priv struct Job { page: u64, generation: u64, path: str, name: str, token: str }
+
+priv enum News { First(peek.Part), Part(peek.Part), End, Failed(str) }
+
+/// News from the background thread. `page`: a `PeekPage` that the sender keeps.
+priv struct Mail { page: u64, generation: u64, news: Option<News>, taken: bool }
+
+/// A check for later: stop waiting for the page to say it is painted.
+priv struct Patience { page: u64, generation: u64 }
+
+/// Only the `main` that the manifest names may open `std.Unsafe`; a C
+/// function may too.
+priv extern service Entry { fn run() -> u8 = "peek_run_preview"; }
+
+pub fn main() -> u8 { provide { Entry } { Entry.run() } }
+
+@c_fn("peek_run_preview")
+pub fn run() -> u8 {
+    provide { std.Unsafe } { provide { peek.mac.Mac, Web, objc.Runtime } {
+        make_classes()
+        peek.mac.Mac.extension_main(0, 0).to_u8()
+    } }
+}
+
+pub fn make_classes() needs { peek.mac.Mac, Web, objc.Runtime } {
+    peek.mac.make_class(peek.mac.Mac.object_class(), c"PeekPage", true, [c"WKURLSchemeHandler", c"WKScriptMessageHandler", c"WKNavigationDelegate"], [
+        peek.mac.Method { name: c"dealloc", imp: Web.dealloc_cb().raw(), types: c"v@:" },
+        peek.mac.Method { name: c"webView:startURLSchemeTask:", imp: Web.start_cb().raw(), types: c"v@:@@" },
+        peek.mac.Method { name: c"webView:stopURLSchemeTask:", imp: Web.stop_cb().raw(), types: c"v@:@@" },
+        peek.mac.Method { name: c"userContentController:didReceiveScriptMessage:", imp: Web.message_cb().raw(), types: c"v@:@@" },
+        peek.mac.Method { name: c"webView:decidePolicyForNavigationAction:decisionHandler:", imp: Web.policy_cb().raw(), types: c"v@:@@@?" },
+        peek.mac.Method { name: c"webView:didFinishNavigation:", imp: Web.navigation_cb().raw(), types: c"v@:@@" },
+        peek.mac.Method { name: c"webView:didFailNavigation:withError:", imp: Web.failed_cb().raw(), types: c"v@:@@@" },
+        peek.mac.Method { name: c"webView:didFailProvisionalNavigation:withError:", imp: Web.failed_cb().raw(), types: c"v@:@@@" },
+        peek.mac.Method { name: c"webViewWebContentProcessDidTerminate:", imp: Web.terminated_cb().raw(), types: c"v@:@" },
+    ])
+    peek.mac.make_class(Web.controller_class(), c"PeekPreviewController", false, [c"QLPreviewingController"], [
+        peek.mac.Method { name: c"loadView", imp: Web.load_view_cb().raw(), types: c"v@:" },
+        peek.mac.Method { name: c"preparePreviewOfFileAtURL:completionHandler:", imp: Web.prepare_cb().raw(), types: c"v@:@@?" },
+    ])
+}
+
+@c_fn("peek_load_view")
+pub fn load_view(this: peek.mac.Obj, _cmd: objc.ObjcSel) {
+    provide { std.Unsafe } { provide { peek.mac.Mac, Web, objc.Runtime } {
+        let Some(page_class) = objc.Runtime.get_class(c"PeekPage") else { return }
+        let page = peek.mac.Mac.new(page_class)
+        peek.mac.set_state(page, std.hot.box_new<Page>(Page {
+            generation: 0, ready: 0, token: "", navigation: 0, own_loads: 0, waiting: [], task: 0, buffered: [], images: Map.new(),
+            has_document: false, served: false, ended: false,
+        }))
+        let configuration = peek.mac.Mac.new(Web.configuration_class())
+        Web.set_scheme(configuration, page, peek.mac.text("peek"))
+        Web.set_store(configuration, Web.store(Web.store_class()))
+        Web.add_messages(Web.content(configuration), page, peek.mac.text("peek"))
+        let size = objc.CgSize.new(960.0, 1000.0)
+        let view = Web.init_view(peek.mac.Mac.alloc(Web.view_class()), objc.CgRect { origin: objc.CgPoint.zero(), size }, configuration)
+        // The configuration owns the page; the view's delegate does not.
+        Web.set_delegate(view, page)
+        Web.set_magnification(view, 1)
+        Web.set_view(this, view)
+        Web.set_size(this, size)
+        peek.mac.Mac.drop(page)
+        peek.mac.Mac.drop(configuration)
+        peek.mac.Mac.drop(view)
+    } }
+}
+
+@c_fn("peek_dealloc")
+pub fn dealloc(this: peek.mac.Obj, _cmd: objc.ObjcSel) {
+    provide { std.Unsafe } { provide { peek.mac.Mac, objc.Runtime } {
+        let p = std.hot.box_into_inner<Page>(peek.mac.state_of(this))
+        for task in p.waiting { peek.mac.Mac.drop(peek.mac.Obj.of(task)) }
+        if p.task != 0 { peek.mac.Mac.drop(peek.mac.Obj.of(p.task)) }
+        if p.ready != 0 { peek.mac.Mac.release_block(p.ready) }
+        peek.mac.dealloc(this)
+    } }
+}
+
+/// Renders the file in the background. WebKit starts its web content process
+/// (about 100 ms) meanwhile: the page request waits for the document.
+@c_fn("peek_prepare")
+pub fn prepare(this: peek.mac.Obj, _cmd: objc.ObjcSel, url: peek.mac.Obj, block: u64) {
+    provide { std.Unsafe } { provide { peek.mac.Mac, Web, std.sys.Host } {
+        let view = Web.view(this)
+        let Some(page) = Web.delegate(view) else { return peek.mac.call(block, peek.mac.error("Peek has no page.").raw()) }
+        finish_ready(page, 0)
+        end_document(page)
+        let token = peek.nonce()
+        let ready = peek.mac.Mac.copy_block(block)
+        let state = peek.mac.state_of(page)
+        let generation = std.hot.with_box_mut<Page, u64>(state, { mut p: Page =>
+            p.generation += 1
+            p.own_loads += 1
+            p.ready = ready
+            p.token = token.clone()
+            p.buffered = []
+            p.images = Map.new()
+            p.has_document = false
+            p.served = false
+            p.ended = false
+            p.generation
+        })
+        let path = peek.mac.string(peek.mac.Mac.path(url))
+        let name = std.path.file_name(path) ?? path.clone()
+        // `drop_page` ends this keep.
+        let kept = peek.mac.Mac.keep(page).raw()
+        let job = std.hot.box_new_shared<Job>(Job { page: kept, generation, path, name, token })
+        // 25: user-initiated.
+        peek.mac.Mac.later(peek.mac.Mac.global_queue(25, 0), job, Web.render_cb().raw())
+        let Some(address) = peek.mac.Mac.url(peek.mac.Mac.url_class(), peek.mac.text(PAGE)) else { return }
+        let navigation = if Web.load(view, Web.request(Web.request_class(), address)) is .Some(n) { n.raw() } else { 0 }
+        std.hot.with_box_mut<Page, ()>(state, { mut p: Page => p.navigation = navigation })
+    } }
+}
+
+@c_fn("peek_render")
+pub fn render(job: u64) {
+    provide { std.Unsafe } { provide { peek.mac.Mac, Web, std.sys.Host, std.tasks.PoolTasks } {
+        let pool = peek.mac.Mac.pool_push()
+        let Job { page, generation, path, name, token } = std.hot.box_into_inner<Job>(job)
+        if render_parts(page, generation, path, name, token) is .Some(reason) { let _ = send(page, generation, .Failed(reason)) }
+        peek.mac.Mac.later(peek.mac.Mac.main_queue().raw(), page, Web.drop_cb().raw())
+        peek.mac.Mac.pool_pop(pool)
+    } }
+}
+
+/// Sends the parts to the main thread, each after WebKit took the one
+/// before. Returns why the file cannot be shown.
+priv fn render_parts(page: u64, generation: u64, path: str, name: str, token: str) -> Option<str> needs { peek.mac.Mac, Web, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
+    let Some(hl) = peek.mac.highlighter() else { return .Some("Peek's grammars are missing.") }
+    defer hl.close()
+    let (bytes, size) = try { peek.read_file(path, name)? } catch { _ => return .Some("Peek cannot read the file.") }
+    let s = try {
+        peek.Stream.new(hl, name, move bytes, peek.Options { asset_base: ASSETS, image_base: IMAGES, notify: token.clone(), size })?
+    } catch {
+        peek.Unreadable.Binary => return .Some("This is a binary file; Peek shows only text."),
+        peek.Unreadable.NotNotebook { reason } => return .Some("Not a valid notebook: $reason"),
+    }
+    let first = true
+    while s.next(mut hl) is .Some(part) {
+        if !send(page, generation, if first { .First(move part) } else { .Part(move part) }) { return .None }
+        first = false
+    }
+    let _ = send(page, generation, .End)
+    .None
+}
+
+/// Waits until the main thread has taken `news`. False: the page went on to
+/// another document.
+priv fn send(page: u64, generation: u64, move news: News) -> bool needs { peek.mac.Mac, Web } {
+    let mail = std.hot.box_new_shared<Mail>(Mail { page, generation, news: .Some(move news), taken: false })
+    peek.mac.Mac.wait_for(peek.mac.Mac.main_queue().raw(), mail, Web.deliver_cb().raw())
+    std.hot.box_into_inner<Mail>(mail).taken
+}
+
+@c_fn("peek_drop")
+pub fn drop_page(page: u64) { provide { std.Unsafe } { provide { peek.mac.Mac } { peek.mac.Mac.drop(peek.mac.Obj.of(page)) } } }
+
+@c_fn("peek_deliver")
+pub fn deliver(mail: u64) {
+    provide { std.Unsafe } { provide { peek.mac.Mac, Web } {
+        let (raw, generation, news) = std.hot.with_box_mut<Mail, (u64, u64, Option<News>)>(mail, { mut m: Mail => (m.page, m.generation, std.mem.replace(mut m.news, .None)) })
+        let page = peek.mac.Obj.of(raw)
+        let state = peek.mac.state_of(page)
+        if std.hot.with_box<Page, u64>(state, { p: Page => p.generation }) != generation { return }
+        std.hot.with_box_mut<Mail, ()>(mail, { mut m: Mail => m.taken = true })
+        let Some(news) = news else { return }
+        match move news {
+            .First(part) => {
+                let p = std.hot.box_take<Page>(state)
+                take_part(mut p, move part)
+                p.has_document = true
+                let task = p.waiting.pop() ?? 0
+                std.hot.box_put(state, move p)
+                if task != 0 { begin(page, task) }
+            },
+            .Part(part) => {
+                let p = std.hot.box_take<Page>(state)
+                take_part(mut p, move part)
+                let task = p.task
+                let html = if task != 0 { p.buffered.pop() ?? std.bytes.Bytes.new() } else { std.bytes.Bytes.new() }
+                std.hot.box_put(state, move p)
+                if task != 0 { Web.send_data(peek.mac.Obj.of(task), peek.mac.data(html.view_of())) }
+            },
+            .End => {
+                std.hot.with_box_mut<Page, ()>(state, { mut p: Page => p.ended = true })
+                end_document(page)
+                // Should no message or navigation callback come.
+                give_up_in(page, generation, 1_000_000_000)
+            },
+            .Failed(reason) => finish_ready(page, peek.mac.error(reason).raw()),
+        }
+    } }
+}
+
+priv fn take_part(mut p: Page, move part: peek.Part) {
+    let peek.Part { html, images } = part
+    p.buffered.push(move html)
+    for image in move images { p.images.insert(image.path.clone(), move image) }
+}
+
+/// Answers a kept page request with the parts so far.
+priv fn begin(page: peek.mac.Obj, raw: u64) needs { peek.mac.Mac, Web, std.Unsafe } {
+    let task = peek.mac.Obj.of(raw)
+    let state = peek.mac.state_of(page)
+    if Web.url_of(Web.request_of(task)) is .Some(url) {
+        let response = Web.init_response(peek.mac.Mac.alloc(Web.response_class()), url, peek.mac.text("text/html"), -1, .Some(peek.mac.text("utf-8")))
+        Web.send_response(task, response)
+        peek.mac.Mac.drop(response)
+    }
+    let parts = std.hot.with_box_mut<Page, Vec<std.bytes.Bytes>>(state, { mut p: Page =>
+        p.served = true
+        p.task = raw
+        std.mem.take(mut p.buffered)
+    })
+    for html in parts { Web.send_data(task, peek.mac.data(html.view_of())) }
+    if std.hot.with_box<Page, bool>(state, { p: Page => p.ended }) { end_document(page) }
+}
+
+/// Ends the answer to the page request, if one is open.
+priv fn end_document(page: peek.mac.Obj) needs { peek.mac.Mac, Web, std.Unsafe } {
+    let task = std.hot.with_box_mut<Page, u64>(peek.mac.state_of(page), { mut p: Page => std.mem.replace(mut p.task, 0) })
+    if task == 0 { return }
+    Web.finish(peek.mac.Obj.of(task))
+    peek.mac.Mac.drop(peek.mac.Obj.of(task))
+}
+
+/// Tells Quick Look, once, that the preview shows, or why not (`error`).
+priv fn finish_ready(page: peek.mac.Obj, error: u64) needs { peek.mac.Mac, std.Unsafe } {
+    let block = std.hot.with_box_mut<Page, u64>(peek.mac.state_of(page), { mut p: Page => std.mem.replace(mut p.ready, 0) })
+    if block == 0 { return }
+    peek.mac.call(block, error)
+    peek.mac.Mac.release_block(block)
+}
+
+priv fn give_up_in(page: peek.mac.Obj, generation: u64, ns: i64) needs { peek.mac.Mac, Web } {
+    let patience = std.hot.box_new_shared<Patience>(Patience { page: peek.mac.Mac.keep(page).raw(), generation })
+    peek.mac.Mac.at(peek.mac.Mac.time(0, ns), peek.mac.Mac.main_queue().raw(), patience, Web.give_up_cb().raw())
+}
+
+@c_fn("peek_give_up")
+pub fn give_up(patience: u64) {
+    provide { std.Unsafe } { provide { peek.mac.Mac } {
+        let Patience { page, generation } = std.hot.box_into_inner<Patience>(patience)
+        let page = peek.mac.Obj.of(page)
+        if std.hot.with_box<Page, u64>(peek.mac.state_of(page), { p: Page => p.generation }) == generation { finish_ready(page, 0) }
+        peek.mac.Mac.drop(page)
+    } }
+}
+
+/// The page's own script says "parsed:TOKEN" when its first part is in, and
+/// "shown:TOKEN" once that is painted. A view that is not on screen may get
+/// no rendering updates, so "shown" may not come before Quick Look shows it.
+@c_fn("peek_message")
+pub fn message(this: peek.mac.Obj, _cmd: objc.ObjcSel, _content: peek.mac.Obj, message: peek.mac.Obj) {
+    provide { std.Unsafe } { provide { peek.mac.Mac, Web } {
+        let body = Web.body(message)
+        if Web.is_main_frame(Web.message_frame(message)) == 0 || Web.is_kind(body, peek.mac.Mac.string_class()) == 0 { return }
+        let said = peek.mac.string(.Some(body))
+        let (token, generation) = std.hot.with_box<Page, (str, u64)>(peek.mac.state_of(this), { p: Page => (p.token.clone(), p.generation) })
+        // A message of the document before has its token.
+        if said == "shown:$token" { finish_ready(this, 0) }
+        if said == "parsed:$token" { give_up_in(this, generation, 100_000_000) }
+    } }
+}
+
+@c_fn("peek_navigation")
+pub fn navigation(this: peek.mac.Obj, _cmd: objc.ObjcSel, _view: peek.mac.Obj, navigation: Option<peek.mac.Obj>) {
+    provide { std.Unsafe } { provide { peek.mac.Mac } { if is_ours(this, navigation) { finish_ready(this, 0) } } }
+}
+
+@c_fn("peek_navigation_failed")
+pub fn navigation_failed(this: peek.mac.Obj, _cmd: objc.ObjcSel, _view: peek.mac.Obj, navigation: Option<peek.mac.Obj>, error: peek.mac.Obj) {
+    provide { std.Unsafe } { provide { peek.mac.Mac } { if is_ours(this, navigation) { finish_ready(this, error.raw()) } } }
+}
+
+priv fn is_ours(page: peek.mac.Obj, navigation: Option<peek.mac.Obj>) -> bool needs { peek.mac.Mac, std.Unsafe } {
+    let Some(n) = navigation else { return true }
+    std.hot.with_box<Page, u64>(peek.mac.state_of(page), { p: Page => p.navigation }) == n.raw()
+}
+
+@c_fn("peek_terminated")
+pub fn terminated(this: peek.mac.Obj, _cmd: objc.ObjcSel, _view: peek.mac.Obj) {
+    provide { std.Unsafe } { provide { peek.mac.Mac } { finish_ready(this, peek.mac.error("The web view stopped.").raw()) } }
+}
+
+/// The view may only show our document. Allowed: loads this file started, and
+/// links within the page. Clicked web and mail links open in the default
+/// app. Everything else is cancelled: files are untrusted, and `<meta
+/// http-equiv="refresh">` could otherwise load another page (with its own
+/// scripts) or a web address.
+@c_fn("peek_policy")
+pub fn policy(this: peek.mac.Obj, _cmd: objc.ObjcSel, _view: peek.mac.Obj, action: peek.mac.Obj, decide: u64) {
+    provide { std.Unsafe } { provide { peek.mac.Mac, Web } { peek.mac.call(decide, if may_navigate(this, action) { 1 } else { 0 }) } }
+}
+
+priv fn may_navigate(page: peek.mac.Obj, action: peek.mac.Obj) -> bool needs { peek.mac.Mac, Web, std.Unsafe } {
+    let Some(url) = Web.url_of(Web.request_of(action)) else { return false }
+    let scheme = peek.mac.string(peek.mac.Mac.scheme(url)).ascii_lower_str()
+    let main_frame = if Web.target_frame(action) is .Some(f) { Web.is_main_frame(f) != 0 } else { false }
+    // 0: WKNavigationTypeLinkActivated.
+    let clicked = Web.navigation_type(action) == 0
+    if main_frame && scheme == "peek" && peek.mac.string(peek.mac.Mac.path(url)) == "/index.html" {
+        if peek.mac.Mac.fragment(url) is .Some(_) { return clicked }
+        return std.hot.with_box_mut<Page, bool>(peek.mac.state_of(page), { mut p: Page =>
+            let ours = p.own_loads > 0
+            if ours { p.own_loads -= 1 }
+            ours
+        })
+    }
+    if clicked && (scheme == "http" || scheme == "https" || scheme == "mailto") { let _ = Web.open(Web.workspace(Web.workspace_class()), url) }
+    false
+}
+
+/// Answers a request of the page: for the document, an output image, or a
+/// file of the bundle's Web folder.
+@c_fn("peek_start")
+pub fn start(this: peek.mac.Obj, _cmd: objc.ObjcSel, _view: peek.mac.Obj, task: peek.mac.Obj) {
+    provide { std.Unsafe } { provide { peek.mac.Mac, Web, std.sys.Host } {
+        let state = peek.mac.state_of(this)
+        let Some(url) = Web.url_of(Web.request_of(task)) else { return }
+        let path = peek.mac.string(peek.mac.Mac.path(url))
+        if path == "/index.html" {
+            let (has_document, served) = std.hot.with_box<Page, (bool, bool)>(state, { p: Page => (p.has_document, p.served) })
+            if served { return fail_task(task, UNAVAILABLE) }
+            let raw = peek.mac.Mac.keep(task).raw()
+            if has_document { begin(this, raw) } else { std.hot.with_box_mut<Page, ()>(state, { mut p: Page => p.waiting.push(raw) }) }
+            return
+        }
+        if path.starts_with("/_img/") {
+            let name = path[6..]
+            let found = std.hot.with_box<Page, Option<(peek.mac.Obj, str)>>(state, { p: Page =>
+                if p.images.get_view(name) is .Some(image) { .Some((peek.mac.data(image.data), image.mime.clone())) } else { .None }
+            })
+            if found is .Some((data, mime)) { respond(task, url, data, mime) } else { fail_task(task, MISSING) }
+            return
+        }
+        // Quick Look lets Peek read only the file itself: images beside it
+        // show a placeholder.
+        let name = if path.starts_with("/_peek/") { path[7..].clone() } else if is_image(path) { "missing-image.svg" } else { "" }
+        if name == "" || name.contains("..") { return fail_task(task, MISSING) }
+        let file = try { std.sys.Fs.read(peek.mac.resource("Web/$name"))? } catch { _ => return fail_task(task, MISSING) }
+        respond(task, url, peek.mac.data(file), mime(name))
+    } }
+}
+
+priv fn respond(task: peek.mac.Obj, url: peek.mac.Obj, data: peek.mac.Obj, mime: str) needs { peek.mac.Mac, Web } {
+    let response = Web.init_response(peek.mac.Mac.alloc(Web.response_class()), url, peek.mac.text(mime), Web.length(data).to_i64(), .None)
+    Web.send_response(task, response)
+    peek.mac.Mac.drop(response)
+    Web.send_data(task, data)
+    Web.finish(task)
+}
+
+priv fn fail_task(task: peek.mac.Obj, code: i64) needs { peek.mac.Mac, Web } {
+    Web.fail(task, peek.mac.Mac.error(peek.mac.Mac.error_class(), peek.mac.text("NSURLErrorDomain"), code, .None))
+}
+
+priv fn is_image(path: str) -> bool {
+    match peek.extension(path) ?? "" {
+        "png" | "jpg" | "jpeg" | "gif" | "svg" | "webp" | "avif" | "heic" | "heif" | "tif" | "tiff" | "bmp" | "ico" | "icns" | "jxl" => true,
+        _ => false,
+    }
+}
+
+/// The type of a file in the Web folder.
+priv fn mime(name: str) -> str {
+    match peek.extension(name) ?? "" { "js" => "text/javascript", "css" => "text/css", "svg" => "image/svg+xml", "woff2" => "font/woff2", _ => "application/octet-stream" }
+}
+
+/// WebKit no longer wants an answer, and a stopped request must get no more
+/// calls. Without the document's request, the other parts are not needed.
+@c_fn("peek_stop")
+pub fn stop(this: peek.mac.Obj, _cmd: objc.ObjcSel, _view: peek.mac.Obj, task: peek.mac.Obj) {
+    provide { std.Unsafe } { provide { peek.mac.Mac } {
+        let raw = task.raw()
+        let (drops, is_document) = std.hot.with_box_mut<Page, (bool, bool)>(peek.mac.state_of(this), { mut p: Page =>
+            let is_document = p.task == raw
+            if is_document {
+                p.task = 0
+                p.generation += 1
+            }
+            let kept = p.waiting.len()
+            p.waiting.retain({ w => w != raw })
+            (is_document || p.waiting.len() < kept, is_document)
+        })
+        if drops { peek.mac.Mac.drop(task) }
+        if is_document { finish_ready(this, 0) }
+    } }
+}

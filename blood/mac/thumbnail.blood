@@ -1,0 +1,159 @@
+/// The Quick Look thumbnail extension (`PeekThumbnail.appex`): draws the
+/// first lines of a file, coloured, with CoreText.
+namespace peek.icon
+
+pub extern service Draw {
+    @objc_class("QLThumbnailProvider") fn provider_class() -> objc.ObjcClass;
+    @objc_class("QLThumbnailReply") fn reply_class() -> objc.ObjcClass;
+    @objc_class("NSAppearance") fn appearance_class() -> objc.ObjcClass;
+    @objc_class("NSArray") fn array_class() -> objc.ObjcClass;
+    @objc_class("NSMutableDictionary") fn attributes_class() -> objc.ObjcClass;
+    @objc_class("NSMutableAttributedString") fn line_class() -> objc.ObjcClass;
+    @objc_class("NSAttributedString") fn run_class() -> objc.ObjcClass;
+    @objc("fileURL") fn file_url(request: peek.mac.Obj) -> peek.mac.Obj;
+    @objc("maximumSize") fn maximum_size(request: peek.mac.Obj) -> objc.CgSize;
+    @objc("replyWithContextSize:drawingBlock:") fn reply(cls: objc.ObjcClass, move size: objc.CgSize, draw: objc.ObjcBlock<fn(u64) -> u8>) -> peek.mac.Obj;
+    @objc_block("repeatable") fn drawing(f: (u64) -> u8) -> objc.ObjcBlock<fn(u64) -> u8>;
+    fn attach(o: peek.mac.Obj, key: u64, value: peek.mac.Obj, policy: u64) = "objc_setAssociatedObject";
+    @objc("currentDrawingAppearance") fn appearance(cls: objc.ObjcClass) -> peek.mac.Obj;
+    @objc("bestMatchFromAppearancesWithNames:") fn best_match(appearance: peek.mac.Obj, names: peek.mac.Obj) -> Option<peek.mac.Obj>;
+    @objc("arrayWithObject:") fn array(cls: objc.ObjcClass, o: peek.mac.Obj) -> peek.mac.Obj;
+    @objc("arrayByAddingObject:") fn with(array: peek.mac.Obj, o: peek.mac.Obj) -> peek.mac.Obj;
+    @objc("setObject:forKey:") fn set(dictionary: peek.mac.Obj, value: peek.mac.Obj, key: peek.mac.Obj);
+    @objc("initWithString:attributes:") fn init_run(run: peek.mac.Obj, text: peek.mac.Obj, attributes: peek.mac.Obj) -> peek.mac.Obj;
+    @objc("appendAttributedString:") fn append(line: peek.mac.Obj, run: peek.mac.Obj);
+
+    fn width(context: u64) -> u64 = "CGBitmapContextGetWidth";
+    fn scale(context: u64, x: f64, y: f64) = "CGContextScaleCTM";
+    fn colour(r: f64, g: f64, b: f64, a: f64) -> peek.mac.Obj = "CGColorCreateSRGB";
+    fn set_fill(context: u64, colour: peek.mac.Obj) = "CGContextSetFillColorWithColor";
+    fn fill(context: u64, move rect: objc.CgRect) = "CGContextFillRect";
+    fn clip(context: u64, move rect: objc.CgRect) = "CGContextClipToRect";
+    fn move_to(context: u64, x: f64, y: f64) = "CGContextSetTextPosition";
+    fn font(name: peek.mac.Obj, size: f64, matrix: u64) -> peek.mac.Obj = "CTFontCreateWithName";
+    fn line(text: peek.mac.Obj) -> peek.mac.Obj = "CTLineCreateWithAttributedString";
+    fn draw_line(line: peek.mac.Obj, context: u64) = "CTLineDraw";
+    @c_symbol("kCTFontAttributeName") fn font_key() -> std.ffi.Ptr<u64>;
+    @c_symbol("kCTForegroundColorAttributeName") fn colour_key() -> std.ffi.Ptr<u64>;
+
+    @c_symbol("peek_thumbnail") fn thumbnail_cb() -> std.ffi.CFn<fn(peek.mac.Obj, objc.ObjcSel, peek.mac.Obj, u64) -> ()>;
+    @c_symbol("peek_lines_dealloc") fn dealloc_cb() -> std.ffi.CFn<fn(peek.mac.Obj, objc.ObjcSel) -> ()>;
+}
+
+/// The lines of a file, kept by a `PeekLines` object: the reply owns it, as
+/// it owns the block that draws them.
+priv struct Lines { all: Vec<Vec<peek.Ink>> }
+
+priv extern service Entry { fn run() -> u8 = "peek_run_thumbnail"; }
+
+pub fn main() -> u8 { provide { Entry } { Entry.run() } }
+
+@c_fn("peek_run_thumbnail")
+pub fn run() -> u8 {
+    provide { std.Unsafe } { provide { peek.mac.Mac, Draw, objc.Runtime } {
+        peek.mac.make_class(peek.mac.Mac.object_class(), c"PeekLines", true, [], [
+            peek.mac.Method { name: c"dealloc", imp: Draw.dealloc_cb().raw(), types: c"v@:" },
+        ])
+        peek.mac.make_class(Draw.provider_class(), c"PeekThumbnailProvider", false, [], [
+            peek.mac.Method { name: c"provideThumbnailForFileRequest:completionHandler:", imp: Draw.thumbnail_cb().raw(), types: c"v@:@@?" },
+        ])
+        peek.mac.Mac.extension_main(0, 0).to_u8()
+    } }
+}
+
+@c_fn("peek_lines_dealloc")
+pub fn dealloc(this: peek.mac.Obj, _cmd: objc.ObjcSel) {
+    provide { std.Unsafe } { provide { peek.mac.Mac, objc.Runtime } {
+        std.hot.box_drop<Lines>(peek.mac.state_of(this))
+        peek.mac.dealloc(this)
+    } }
+}
+
+@c_fn("peek_thumbnail")
+pub fn thumbnail(_this: peek.mac.Obj, _cmd: objc.ObjcSel, request: peek.mac.Obj, handler: u64) {
+    provide { std.Unsafe } { provide { peek.mac.Mac, Draw, objc.Runtime, objc.BlockSys, objc.DarwinBlockRuntime, std.sys.Host } {
+        let lines = read_lines(peek.mac.string(peek.mac.Mac.path(Draw.file_url(request))))
+        let class = objc.Runtime.get_class(c"PeekLines")
+        if lines is .Some(all) && class is .Some(cls) {
+            let state = std.hot.box_new_shared<Lines>(Lines { all: all.clone() })
+            let size = Draw.maximum_size(request)
+            let block = Draw.drawing({ context => draw(state, size, context) })
+            let reply = Draw.reply(Draw.reply_class(), size, block)
+            objc.block_release(move block)
+            let owner = peek.mac.Mac.new(cls)
+            peek.mac.set_state(owner, state)
+            // 1: OBJC_ASSOCIATION_RETAIN_NONATOMIC.
+            Draw.attach(reply, state, owner, 1)
+            peek.mac.Mac.drop(owner)
+            peek.mac.call_two(handler, reply.raw(), 0)
+        } else {
+            peek.mac.call_two(handler, 0, peek.mac.error("Peek has no text to show.").raw())
+        }
+    } }
+}
+
+/// Reads no more of the file than its thumbnail needs.
+pub fn read_lines(path: str) -> Option<Vec<Vec<peek.Ink>>> needs { peek.mac.Mac, std.sys.Fs } {
+    let name = std.path.file_name(path) ?? path.clone()
+    let bytes = try {
+        let size = std.sys.Fs.stat(path)?.len
+        if peek.extension(name) == .Some("ipynb") {
+            if size > peek.THUMB_NOTEBOOK { return .None }
+            std.sys.Fs.read(path)?
+        } else {
+            let limit = if peek.extension(name) == .Some("plist") { peek.PLIST_LIMIT } else { peek.THUMB_TEXT }
+            let fd = std.sys.Fs.open(path, .Read)?
+            let start = try { std.sys.Fs.read_exact_at(fd, 0, std.num.min(size, limit))? } catch { e => { std.sys.Fs.close(move fd)?; fail e } }
+            std.sys.Fs.close(move fd)?
+            start
+        }
+    } catch { _ => return .None }
+    let Some(hl) = peek.mac.highlighter() else { return .None }
+    defer hl.close()
+    peek.thumbnail(hl, name, bytes)
+}
+
+priv fn draw(state: u64, size: objc.CgSize, context: u64) -> u8 needs { peek.mac.Mac, Draw, std.Unsafe } {
+    std.hot.with_box<Lines, ()>(state, { l: Lines => draw_lines(l.all, size, context, is_dark()) })
+    1
+}
+
+/// Draws `lines` from the top. The context has pixels and no scale.
+pub fn draw_lines(lines: Vec<Vec<peek.Ink>>, size: objc.CgSize, context: u64, dark: bool) needs { peek.mac.Mac, Draw, std.Unsafe } {
+    let palette = peek.Palette.of(dark)
+    let scale = Draw.width(context).to_f64() / size.width
+    Draw.scale(context, scale, scale)
+    let ground = colour(palette.background)
+    Draw.set_fill(context, ground)
+    Draw.fill(context, objc.CgRect.new(0.0, 0.0, size.width, size.height))
+    let inset = (if size.width < size.height { size.width } else { size.height }) * 0.05
+    Draw.clip(context, objc.CgRect.new(inset, inset, size.width - 2.0 * inset, size.height - 2.0 * inset))
+    let ideal = size.width / 26.0
+    let font_size: f64 = if ideal < 5.0 { 5.0 } else if ideal > 12.0 { 12.0 } else { ideal }
+    let font = peek.mac.Mac.autorelease(Draw.font(peek.mac.text("Menlo"), font_size, 0))
+    let font_key = peek.mac.Obj.of(Draw.font_key().read())
+    let colour_key = peek.mac.Obj.of(Draw.colour_key().read())
+    let y = size.height - inset - font_size
+    for line in lines {
+        if y < inset { break }
+        let text = peek.mac.Mac.autorelease(peek.mac.Mac.new(Draw.line_class()))
+        for ink in line {
+            let attributes = peek.mac.Mac.autorelease(peek.mac.Mac.new(Draw.attributes_class()))
+            Draw.set(attributes, font, font_key)
+            Draw.set(attributes, colour(palette.ink(ink.class)), colour_key)
+            Draw.append(text, peek.mac.Mac.autorelease(Draw.init_run(peek.mac.Mac.alloc(Draw.run_class()), peek.mac.text(ink.text.replace("\t", "    ")), attributes)))
+        }
+        Draw.move_to(context, inset, y)
+        Draw.draw_line(peek.mac.Mac.autorelease(Draw.line(text)), context)
+        y -= font_size * 1.3
+    }
+}
+
+priv fn colour(rgb: u32) -> peek.mac.Obj needs { peek.mac.Mac, Draw } {
+    peek.mac.Mac.autorelease(Draw.colour((rgb >> 16 & 255).to_f64() / 255.0, (rgb >> 8 & 255).to_f64() / 255.0, (rgb & 255).to_f64() / 255.0, 1.0))
+}
+
+priv fn is_dark() -> bool needs { peek.mac.Mac, Draw } {
+    let names = Draw.with(Draw.array(Draw.array_class(), peek.mac.text("NSAppearanceNameDarkAqua")), peek.mac.text("NSAppearanceNameAqua"))
+    peek.mac.string(Draw.best_match(Draw.appearance(Draw.appearance_class()), names)) == "NSAppearanceNameDarkAqua"
+}

@@ -1,29 +1,28 @@
 #!/usr/bin/env bash
-# Build Peek for Developer ID distribution: archive, export, notarize, staple, zip.
+# Build Peek for Developer ID distribution: build, sign, notarize, staple, zip.
 #
 # Usage: scripts/release.sh [vX.Y.Z]
-#   A tag, if given, must equal "v" + MARKETING_VERSION in apple/project.yml.
+#   A tag, if given, must equal "v" + CFBundleShortVersionString in blood/app/Peek.plist.
 #
 # Environment:
 #   ASC_KEY_PATH, ASC_KEY_ID, ASC_ISSUER_ID  App Store Connect API key for notarytool.
-#   BUILD_NUMBER    CURRENT_PROJECT_VERSION (default 1). CI sets the run number.
+#   BUILD_NUMBER    CFBundleVersion (default 1). CI sets the run number.
 #   KEYCHAIN        Keychain that holds the Developer ID identity (optional).
-#   SKIP_NOTARIZE=1 Stop after export and signature check (local dry run).
+#   IDENTITY        Signing identity (default "Developer ID Application").
+#   SKIP_NOTARIZE=1 Stop after the signature check (local dry run).
 #
 # Output: build/release/Peek-<version>.zip and its SHA-256.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-TEAM=FLB2995A8X
-IDENTITY="Developer ID Application"
+IDENTITY=${IDENTITY:-Developer ID Application}
 OUT=build/release
 LSREGISTER=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
 
-VERSION=$(sed -nE 's/^[[:space:]]*MARKETING_VERSION:[[:space:]]*"?([^"[:space:]]+)"?.*/\1/p' apple/project.yml | head -n 1)
-[[ -n $VERSION ]] || { echo "error: no MARKETING_VERSION in apple/project.yml" >&2; exit 1; }
+VERSION=$(plutil -extract CFBundleShortVersionString raw -o - blood/app/Peek.plist)
 TAG=${1:-}
 if [[ -n $TAG && $TAG != "v$VERSION" ]]; then
-  echo "error: tag $TAG does not match MARKETING_VERSION $VERSION" >&2
+  echo "error: tag $TAG does not match version $VERSION of blood/app/Peek.plist" >&2
   exit 1
 fi
 BUILD_NUMBER=${BUILD_NUMBER:-1}
@@ -32,9 +31,7 @@ if [[ ${SKIP_NOTARIZE:-} != 1 ]]; then
   : "${ASC_KEY_PATH:?set ASC_KEY_PATH}" "${ASC_KEY_ID:?set ASC_KEY_ID}" "${ASC_ISSUER_ID:?set ASC_ISSUER_ID}"
 fi
 
-ARCHIVE=$OUT/Peek.xcarchive
-EXPORT=$OUT/export
-APP=$EXPORT/Peek.app
+APP=$OUT/Peek.app
 ZIP=$OUT/Peek-$VERSION.zip
 
 # Quick Look uses no copy of Peek when several are registered (see README).
@@ -49,45 +46,15 @@ trap unregister EXIT
 rm -rf "$OUT"
 mkdir -p "$OUT"
 
-./scripts/build-core.sh
-./scripts/notices.sh
-(cd apple && xcodegen)
-
 SIGN_FLAGS="--timestamp"
 [[ -n ${KEYCHAIN:-} ]] && SIGN_FLAGS+=" --keychain $KEYCHAIN"
 
-echo "==> archive $VERSION ($BUILD_NUMBER)"
-xcodebuild archive \
-  -project apple/Peek.xcodeproj -scheme Peek -configuration Release \
-  -destination 'generic/platform=macOS' \
-  -derivedDataPath "$OUT/DerivedData" \
-  -archivePath "$ARCHIVE" \
-  DEVELOPMENT_TEAM="$TEAM" \
-  CODE_SIGN_STYLE=Manual \
-  CODE_SIGN_IDENTITY="$IDENTITY" \
-  PROVISIONING_PROFILE_SPECIFIER= \
-  OTHER_CODE_SIGN_FLAGS="$SIGN_FLAGS" \
-  CURRENT_PROJECT_VERSION="$BUILD_NUMBER"
-
-echo "==> export"
-cat >"$OUT/ExportOptions.plist" <<PLIST
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>method</key><string>developer-id</string>
-  <key>signingStyle</key><string>manual</string>
-  <key>signingCertificate</key><string>$IDENTITY</string>
-  <key>teamID</key><string>$TEAM</string>
-</dict>
-</plist>
-PLIST
-xcodebuild -exportArchive -archivePath "$ARCHIVE" -exportPath "$EXPORT" \
-  -exportOptionsPlist "$OUT/ExportOptions.plist"
+./blood/notices.sh
+IDENTITY=$IDENTITY SIGN_FLAGS=$SIGN_FLAGS BUILD_NUMBER=$BUILD_NUMBER ./blood/build-app.sh "$APP"
 
 echo "==> check signature"
 codesign --verify --deep --strict --verbose=2 "$APP"
-codesign -dvv "$APP" 2>&1 | grep -E '^(Authority|TeamIdentifier|Timestamp|Runtime)'
+codesign -dvv "$APP" 2>&1 | grep -E '^(Authority|TeamIdentifier|Timestamp|Runtime|Signature)'
 for bundle in "$APP" "$APP"/Contents/PlugIns/*.appex; do
   plist=$bundle/Contents/Info.plist
   short=$(plutil -extract CFBundleShortVersionString raw -o - "$plist")
@@ -96,6 +63,8 @@ for bundle in "$APP" "$APP"/Contents/PlugIns/*.appex; do
     { echo "error: $bundle has version $short ($build), not $VERSION ($BUILD_NUMBER)" >&2; exit 1; }
 done
 for appex in "$APP"/Contents/PlugIns/*.appex; do
+  [[ $(lipo -archs "$appex/Contents/MacOS/"*) == *x86_64* && $(lipo -archs "$appex/Contents/MacOS/"*) == *arm64* ]] ||
+    { echo "error: $appex is not universal" >&2; exit 1; }
   ents=$(codesign -d --entitlements - --xml "$appex" 2>/dev/null)
   [[ $ents == *com.apple.security.app-sandbox* ]] || { echo "error: $appex is not sandboxed" >&2; exit 1; }
 done

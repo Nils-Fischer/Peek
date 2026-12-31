@@ -12,7 +12,7 @@ import nbformat
 from nbclient import NotebookClient
 from nbformat.v4 import new_code_cell, new_markdown_cell, new_notebook, new_raw_cell
 
-OUT = Path(__file__).resolve().parent.parent / "core/nbhtml/tests/fixtures/sample.ipynb"
+OUT = Path(__file__).resolve().parent.parent / "blood/tests/fixtures/sample.ipynb"
 
 cells = [
     new_markdown_cell(

@@ -1,0 +1,125 @@
+/// The macOS calls that Peek's app and extensions share. Peek makes its
+/// Objective-C classes at run time, so the bundles hold only Blood code.
+namespace peek.mac
+
+/// An Objective-C object. Holds no reference: `keep` and `drop` do.
+@derive(Copy, Eq)
+@repr(transparent) pub struct Obj { priv raw: u64 }
+
+pub fn Obj.raw(o: Obj) -> u64 { o.raw }
+/// `raw` must come from `Obj.raw` of an object that still exists.
+pub fn Obj.of(raw: u64) -> Obj { Obj { raw } }
+
+pub extern service Mac {
+    // Runtime
+    fn allocate_class(superclass: objc.ObjcClass, name: std.ffi.CStr, extra: u64) -> Option<Obj> = "objc_allocateClassPair";
+    fn register_class(cls: Obj) = "objc_registerClassPair";
+    fn add_method(cls: Obj, sel: objc.ObjcSel, imp: u64, types: std.ffi.CStr) -> u8 = "class_addMethod";
+    fn add_ivar(cls: Obj, name: std.ffi.CStr, size: u64, log2_align: u8, types: std.ffi.CStr) -> u8 = "class_addIvar";
+    fn ivar(cls: Obj, name: std.ffi.CStr) -> u64 = "class_getInstanceVariable";
+    fn ivar_offset(ivar: u64) -> u64 = "ivar_getOffset";
+    fn class_of(o: Obj) -> Obj = "object_getClass";
+    fn protocol(name: std.ffi.CStr) -> Option<Obj> = "objc_getProtocol";
+    fn add_protocol(cls: Obj, p: Obj) -> u8 = "class_addProtocol";
+    fn method(cls: objc.ObjcClass, sel: objc.ObjcSel) -> u64 = "class_getMethodImplementation";
+    fn keep(o: Obj) -> Obj = "objc_retain";
+    fn drop(o: Obj) = "objc_release";
+    fn autorelease(o: Obj) -> Obj = "objc_autorelease";
+    fn pool_push() -> u64 = "objc_autoreleasePoolPush";
+    fn pool_pop(pool: u64) = "objc_autoreleasePoolPop";
+    fn copy_block(block: u64) -> u64 = "_Block_copy";
+    fn release_block(block: u64) = "_Block_release";
+    @indirect fn call_dealloc(fp: u64, o: Obj, sel: objc.ObjcSel);
+    @indirect fn call_with(fp: u64, block: u64, a: u64);
+    @indirect fn call_with_two(fp: u64, block: u64, a: u64, b: u64);
+
+    // Dispatch
+    @c_symbol("_dispatch_main_q") fn main_queue() -> std.ffi.Ptr<u8>;
+    fn global_queue(quality: i64, flags: u64) -> u64 = "dispatch_get_global_queue";
+    fn time(from: u64, delta_ns: i64) -> u64 = "dispatch_time";
+    fn later(queue: u64, ctx: u64, work: u64) = "dispatch_async_f";
+    fn wait_for(queue: u64, ctx: u64, work: u64) = "dispatch_sync_f";
+    fn at(time: u64, queue: u64, ctx: u64, work: u64) = "dispatch_after_f";
+
+    // Foundation
+    fn extension_main(argc: i32, argv: u64) -> i32 = "NSExtensionMain";
+    @objc_class("NSObject") fn object_class() -> objc.ObjcClass;
+    @objc_class("NSString") fn string_class() -> objc.ObjcClass;
+    @objc_class("NSData") fn data_class() -> objc.ObjcClass;
+    @objc_class("NSURL") fn url_class() -> objc.ObjcClass;
+    @objc_class("NSError") fn error_class() -> objc.ObjcClass;
+    @objc_class("NSBundle") fn bundle_class() -> objc.ObjcClass;
+    @objc_class("NSDictionary") fn dictionary_class() -> objc.ObjcClass;
+    @objc("new") fn new(cls: objc.ObjcClass) -> Obj;
+    @objc("alloc") fn alloc(cls: objc.ObjcClass) -> Obj;
+    @objc("initWithBytes:length:encoding:") fn init_text(o: Obj, @ptr bytes: [u8], len: u64, encoding: u64) -> Option<Obj>;
+    @objc("UTF8String") fn utf8(s: Obj) -> Option<std.ffi.CStr>;
+    @objc("dataWithBytes:length:") fn data(cls: objc.ObjcClass, @ptr bytes: [u8], len: u64) -> Obj;
+    @objc("URLWithString:") fn url(cls: objc.ObjcClass, s: Obj) -> Option<Obj>;
+    @objc("fileURLWithPath:") fn file_url(cls: objc.ObjcClass, s: Obj) -> Obj;
+    @objc("path") fn path(url: Obj) -> Option<Obj>;
+    @objc("scheme") fn scheme(url: Obj) -> Option<Obj>;
+    @objc("fragment") fn fragment(url: Obj) -> Option<Obj>;
+    @objc("mainBundle") fn main_bundle(cls: objc.ObjcClass) -> Obj;
+    @objc("resourcePath") fn resource_path(bundle: Obj) -> Option<Obj>;
+    @objc("dictionaryWithObject:forKey:") fn dictionary(cls: objc.ObjcClass, value: Obj, key: Obj) -> Obj;
+    @objc("errorWithDomain:code:userInfo:") fn error(cls: objc.ObjcClass, domain: Obj, code: i64, info: Option<Obj>) -> Obj;
+}
+
+pub fn text(s: str) -> Obj needs { Mac } {
+    let bytes = std.bytes.of_str(s)
+    // 4: UTF-8, which a `str` always is.
+    let o = Mac.init_text(Mac.alloc(Mac.string_class()), bytes, bytes.len(), 4) ?? Mac.new(Mac.string_class())
+    Mac.autorelease(o)
+}
+
+pub fn string(o: Option<Obj>) -> str needs { Mac } {
+    let Some(s) = o else { return "" }
+    let Some(c) = Mac.utf8(s) else { return "" }
+    try { c.to_str()? } catch { std.Malformed { .. } => "" }
+}
+
+pub fn data(bytes: [u8]) -> Obj needs { Mac } { Mac.data(Mac.data_class(), bytes, bytes.len()) }
+
+pub fn error(reason: str) -> Obj needs { Mac } {
+    let info = Mac.dictionary(Mac.dictionary_class(), text(reason), text("NSLocalizedDescription"))
+    Mac.error(Mac.error_class(), text("Peek"), 1, .Some(info))
+}
+
+/// A file in the bundle's Resources folder.
+pub fn resource(name: str) -> str needs { Mac } { "${string(Mac.resource_path(Mac.main_bundle(Mac.bundle_class())))}/$name" }
+
+/// The grammars, from the bundle.
+pub fn highlighter() -> Option<peek.Highlighter> needs { Mac, std.sys.Fs } {
+    let path = resource("grammars.pack")
+    try { .Some(peek.Highlighter.new(peek.Pack.open(path)?)) } catch { _ => .None }
+}
+
+/// Calls `block(a)`.
+pub fn call(block: u64, a: u64) needs { Mac, std.Unsafe } { Mac.call_with(invoke(block), block, a) }
+pub fn call_two(block: u64, a: u64, b: u64) needs { Mac, std.Unsafe } { Mac.call_with_two(invoke(block), block, a, b) }
+/// A block keeps its function after its class pointer and flags.
+priv fn invoke(block: u64) -> u64 needs { std.Unsafe } { std.ffi.Ptr.from_raw<u64>(block + 16).read() }
+
+pub struct Method { name: std.ffi.CStr, imp: u64, types: std.ffi.CStr }
+
+/// Makes a class. `state`: its objects have room for one number (`state_of`).
+pub fn make_class(superclass: objc.ObjcClass, name: std.ffi.CStr, state: bool, protocols: [std.ffi.CStr], methods: [Method]) needs { Mac, objc.Runtime } {
+    let Some(cls) = Mac.allocate_class(superclass, name, 0) else { return }
+    if state { let _ = Mac.add_ivar(cls, c"state", 8, 3, c"Q") }
+    for p in protocols { if Mac.protocol(p) is .Some(p) { let _ = Mac.add_protocol(cls, p) } }
+    for m in methods { let _ = Mac.add_method(cls, objc.Runtime.sel_register(m.name), m.imp, m.types) }
+    Mac.register_class(cls)
+}
+
+priv fn state_at(o: Obj) -> std.ffi.MutPtr<u64> needs { Mac, std.Unsafe } {
+    std.ffi.MutPtr.from_raw<u64>(o.raw + Mac.ivar_offset(Mac.ivar(Mac.class_of(o), c"state")))
+}
+pub fn state_of(o: Obj) -> u64 needs { Mac, std.Unsafe } { state_at(o).read() }
+pub fn set_state(o: Obj, state: u64) needs { Mac, std.Unsafe } { state_at(o).write(state) }
+
+/// Ends the `dealloc` of a direct subclass of NSObject.
+pub fn dealloc(o: Obj) needs { Mac, objc.Runtime, std.Unsafe } {
+    let sel = objc.Runtime.sel_register(c"dealloc")
+    Mac.call_dealloc(Mac.method(Mac.object_class(), sel), o, sel)
+}

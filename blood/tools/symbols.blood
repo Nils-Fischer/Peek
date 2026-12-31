@@ -1,0 +1,47 @@
+/// Writes the C symbols, classes and selectors that Peek's `extern service`s
+/// name into package.blood, where Blood wants them listed. Run in
+/// this folder after a change to one:
+///     blood run tools/symbols.blood
+namespace peek.symbols
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        try {
+            write("package.blood", ["mac/mac.blood", "mac/app.blood", "mac/preview.blood", "mac/thumbnail.blood", "tools/shot.blood"], ["@indirect", "peek_*"])?
+            0
+        } catch { _ => { std.sys.Stdio.eprintln("symbols: cannot read or write; run in blood/"); 1 } }
+    }
+}
+
+priv fn write(package: str, sources: [str], first: [str]) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let names: Vec<str> = []
+    for source in sources { for line in std.sys.Fs.read_text(source)?.split("\n") { collect(line, mut names) } }
+    std.slice.sort_by(mut names, { a, b => std.bytes.cmp(std.bytes.of_str(a), std.bytes.of_str(b)) })
+    let old = std.sys.Fs.read_text(package)?
+    let from = (old.find("symbols: [\n") ?? 0) + 11
+    let to = from + (old[from..].find("        ]\n") ?? 0)
+    let out = std.bytes.Bytes.new()
+    out.push_str(old[..from])
+    for n in first { out.push_str("            \"$n\",\n") }
+    let last = ""
+    for n in names {
+        if n != last { out.push_str("            \"$n\",\n") }
+        last = n.clone()
+    }
+    out.push_str(old[to..])
+    std.sys.Fs.write(package, out.into_vec())?
+    std.sys.Stdio.eprintln("$package: ${names.len()} names")
+}
+
+/// The quoted name after one of the marks of a declaration.
+priv fn collect(line: str, mut names: Vec<str>) {
+    for mark in ["@objc(\"", "@objc_class(\"", "@c_symbol(\"", " = \""] {
+        if !line.contains(mark) { continue }
+        let at = line.find(mark) ?? 0
+        // Only functions of an `extern service` name a symbol after `=`.
+        if mark == " = \"" && !(line.contains("fn ") && line.ends_with("\";")) { continue }
+        let rest = line[at + mark.len()..]
+        let name = rest[..rest.find("\"") ?? rest.len()]
+        if !name.starts_with("peek_") { names.push(name.clone()) }
+    }
+}

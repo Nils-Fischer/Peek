@@ -1,0 +1,191 @@
+/// Binary property lists as XML, laid out as macOS writes them.
+namespace peek
+
+/// Largest binary file, and most XML made from it: a binary list can refer
+/// to one value many times.
+pub const PLIST_LIMIT: u64 = 8_388_608
+priv const PLIST_DEPTH: u64 = 64
+priv const PLIST_HEAD: str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+"#
+
+/// The object table: `count` offsets of `width` bytes at `table`; objects
+/// refer to each other with `ref_width` bytes.
+priv struct Objects { count: u64, table: u64, width: u64, ref_width: u64 }
+
+pub fn is_binary_plist(b: [u8]) -> bool { b.starts_with(b"bplist0") }
+
+/// None: broken, or larger than `PLIST_LIMIT`.
+pub fn xml_plist(b: [u8]) -> Option<Vec<u8>> {
+    if b.len() < 40 || b.len() > PLIST_LIMIT { return .None }
+    let end = b.len() - 32
+    let o = Objects { count: big_endian(b, end + 8, 8)?, table: big_endian(b, end + 24, 8)?, width: b[end + 6].to_u64(), ref_width: b[end + 7].to_u64() }
+    if o.width == 0 || o.width > 8 || o.ref_width == 0 || o.ref_width > 8 || o.table >= end || o.count > (end - o.table) / o.width { return .None }
+    let out = std.bytes.Bytes.with_capacity(b.len() * 3)
+    out.push_str(PLIST_HEAD)
+    write_object(b, o, big_endian(b, end + 16, 8)?, 0, mut out)?
+    out.push_str("</plist>\n")
+    .Some(out.into_vec())
+}
+
+priv fn big_endian(b: [u8], at: u64, width: u64) -> Option<u64> {
+    if width > b.len() || at > b.len() - width { return .None }
+    let n: u64 = 0
+    for c in b[at..at + width] { n = (n << 8) | c.to_u64() }
+    .Some(n)
+}
+
+priv fn indented(mut out: std.bytes.Bytes, depth: u64) { for _ in 0..depth { out.push_byte('\t') } }
+
+priv fn element(mut out: std.bytes.Bytes, name: str, text: str) { out.push_str("<$name>$text</$name>\n") }
+
+priv fn write_object(b: [u8], o: Objects, id: u64, depth: u64, mut out: std.bytes.Bytes) -> Option<()> {
+    if id >= o.count || depth > PLIST_DEPTH || out.len() > PLIST_LIMIT { return .None }
+    let at = big_endian(b, o.table + id * o.width, o.width)?
+    if at >= b.len() { return .None }
+    let kind = b[at] >> 4
+    let low = (b[at] & 15).to_u64()
+    let from = at + 1
+    indented(mut out, depth)
+    match kind {
+        0 => match low { 8 => out.push_str("<false/>\n"), 9 => out.push_str("<true/>\n"), _ => return .None },
+        1 => {
+            let size = 1u64 << low
+            // 16 bytes hold a number over 63 bits; the first 8 are zero.
+            if low == 4 { element(mut out, "integer", "${big_endian(b, from + 8, 8)?}") } else {
+                if low > 3 { return .None }
+                let n = big_endian(b, from, size)?
+                element(mut out, "integer", if low == 3 { if n >> 63 == 1 { "-${n.wrapping_neg()}" } else { "$n" } } else { "$n" })
+            }
+        },
+        2 => element(mut out, "real", real_text(real(b, from, low)?)),
+        3 => element(mut out, "date", date_text(real(b, from, 3)?)?),
+        8 => {
+            out.push_str("<dict>\n")
+            indented(mut out, depth + 1)
+            out.push_str("<key>CF$$UID</key>\n")
+            indented(mut out, depth + 1)
+            element(mut out, "integer", "${big_endian(b, from, low + 1)?}")
+            indented(mut out, depth)
+            out.push_str("</dict>\n")
+        },
+        4 | 5 | 6 | 10 | 11 | 12 | 13 => {
+            let (n, from) = length(b, from, low)?
+            if n > b.len() { return .None }
+            match kind {
+                4 => write_data(checked(b, from, n)?, depth, mut out),
+                5 | 6 => {
+                    out.push_str("<string>")
+                    escape_plist(mut out, string_bytes(b, kind, from, n)?)
+                    out.push_str("</string>\n")
+                },
+                13 => write_dict(b, o, from, n, depth, mut out)?,
+                _ => {
+                    if n == 0 { out.push_str("<array/>\n"); return .Some(()) }
+                    out.push_str("<array>\n")
+                    for i in 0..n { write_object(b, o, big_endian(b, from + i * o.ref_width, o.ref_width)?, depth + 1, mut out)? }
+                    indented(mut out, depth)
+                    out.push_str("</array>\n")
+                },
+            }
+        },
+        _ => return .None,
+    }
+    .Some(())
+}
+
+/// Keys in order: the file keeps none.
+priv fn write_dict(b: [u8], o: Objects, from: u64, n: u64, depth: u64, mut out: std.bytes.Bytes) -> Option<()> {
+    if n == 0 { out.push_str("<dict/>\n"); return .Some(()) }
+    let pairs: Vec<(Vec<u8>, u64)> = []
+    for i in 0..n {
+        let at = big_endian(b, o.table + big_endian(b, from + i * o.ref_width, o.ref_width)? * o.width, o.width)?
+        if at >= b.len() { return .None }
+        let kind = b[at] >> 4
+        if kind != 5 && kind != 6 { return .None }
+        let (size, text) = length(b, at + 1, (b[at] & 15).to_u64())?
+        pairs.push((string_bytes(b, kind, text, size)?, big_endian(b, from + (n + i) * o.ref_width, o.ref_width)?))
+    }
+    std.slice.sort_by(mut pairs, { x, y => x.0.cmp(y.0) })
+    out.push_str("<dict>\n")
+    for (key, value) in pairs {
+        indented(mut out, depth + 1)
+        out.push_str("<key>")
+        escape_plist(mut out, key)
+        out.push_str("</key>\n")
+        write_object(b, o, value, depth + 1, mut out)?
+    }
+    indented(mut out, depth)
+    out.push_str("</dict>\n")
+    .Some(())
+}
+
+/// The length of a text, data or list, and where its content starts. 15: the
+/// length is a number object that follows.
+priv fn length(b: [u8], from: u64, low: u64) -> Option<(u64, u64)> {
+    if low < 15 { return .Some((low, from)) }
+    let marker = checked(b, from, 1)?[0]
+    if marker >> 4 != 1 || marker & 15 > 3 { return .None }
+    let size = 1u64 << (marker & 15).to_u64()
+    .Some((big_endian(b, from + 1, size)?, from + 1 + size))
+}
+
+priv fn checked(b: [u8], from: u64, n: u64) -> Option<[u8]> { if from <= b.len() && n <= b.len() - from { .Some(b[from..from + n]) } else { .None } }
+
+priv fn string_bytes(b: [u8], kind: u8, from: u64, n: u64) -> Option<Vec<u8>> {
+    if kind == 5 { .Some(checked(b, from, n)?.to_vec()) } else { .Some(from_utf16(checked(b, from, n * 2)?, 1)) }
+}
+
+priv fn escape_plist(mut out: std.bytes.Bytes, s: [u8]) {
+    for c in s {
+        match c { '&' => out.push_str("&amp;"), '<' => out.push_str("&lt;"), '>' => out.push_str("&gt;"), _ => out.push_byte(c) }
+    }
+}
+
+priv fn write_data(bytes: [u8], depth: u64, mut out: std.bytes.Bytes) {
+    out.push_str("<data>\n")
+    let text = std.enc.base64_str(bytes, .Standard)
+    let width = 76 - std.num.min(depth, 8) * 8
+    let at: u64 = 0
+    while at < text.len() {
+        let end = std.num.min(at + width, text.len())
+        indented(mut out, depth)
+        out.push_bytes(std.bytes.of_str(text).view_of()[at..end])
+        out.push_byte('\n')
+        at = end
+    }
+    indented(mut out, depth)
+    out.push_str("</data>\n")
+}
+
+priv fn real(b: [u8], at: u64, low: u64) -> Option<f64> {
+    match low {
+        2 => .Some(std.f32.from_bits(big_endian(b, at, 4)?.to_u32()).to_f64()),
+        3 => .Some(std.f64.from_bits(big_endian(b, at, 8)?)),
+        _ => .None,
+    }
+}
+
+priv fn real_text(x: f64) -> str {
+    if x != x { "nan" } else if x > 1.7976931348623157e308 { "+infinity" } else if x < -1.7976931348623157e308 { "-infinity" } else {
+        let text = "$x"
+        if text.ends_with(".0") { text[..text.len() - 2].clone() } else { text }
+    }
+}
+
+/// Seconds since 2001 as a UTC date.
+priv fn date_text(x: f64) -> Option<str> {
+    // Years 1 to 9999.
+    if !(x > -63_000_000_000.0 && x < 252_000_000_000.0) { return .None }
+    let s = std.f64.floor(x).to_i64() + 978_307_200
+    let days = s.div_floor(86_400)
+    let d = std.time.civil_from_days(days)
+    let t = s - days * 86_400
+    .Some("${padded(d.year.to_i64(), 4)}-${padded(d.month.to_i64(), 2)}-${padded(d.day.to_i64(), 2)}T${padded(t / 3600, 2)}:${padded(t / 60 % 60, 2)}:${padded(t % 60, 2)}Z")
+}
+
+priv fn padded(n: i64, width: u64) -> str {
+    let digits = "$n"
+    "${"0".repeat(if digits.len() < width { width - digits.len() } else { 0 })}$digits"
+}

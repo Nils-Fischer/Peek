@@ -1,0 +1,415 @@
+/// Renders notebooks, Markdown and other text files to HTML, in parts.
+///
+/// Security: files are untrusted. The document carries a Content Security
+/// Policy that only lets scripts with a per-render nonce run, so `<script>`
+/// in HTML outputs or Markdown does not execute.
+namespace peek
+
+pub struct Options {
+    /// URL of the web assets folder (KaTeX, `peek.js`), with a trailing
+    /// slash. Without it, no bundled assets are linked and math stays raw TeX.
+    asset_base: str = ""
+    /// URL that output images are served under, with a trailing slash. When
+    /// set, the parts carry them as bytes and the page links them, lazily
+    /// loaded, instead of embedding base64 `data:` URIs: WebKit loads
+    /// image-heavy notebooks about twice as fast.
+    image_base: str = ""
+    /// Token of this document for the web view's `peek` message handler.
+    /// When set, the page posts `parsed:<token>` once the first part is in,
+    /// and `shown:<token>` once it is painted; with math in the first part,
+    /// `peek.js` posts them after KaTeX. The token tells a document's
+    /// messages from those of the one before. Only ASCII letters, digits and
+    /// `-` are kept.
+    notify: str = ""
+    /// Size of the whole file, when `read_file` cut it.
+    size: u64 = 0
+}
+
+/// The bytes of a file that its page needs, and the size of the file. Text is
+/// cut just after the limit of what Peek shows, so that a huge log is not
+/// loaded whole.
+pub fn read_file(path: str, name: str) -> (Vec<u8>, u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let limit = match extension(name) ?? "" { "ipynb" => return whole(path)?, "csv" | "tsv" => TABLE_LIMIT, _ => TEXT_LIMIT } + 1
+    let size = std.sys.Fs.stat(path)?.len
+    if size <= limit { return whole(path)? }
+    let fd = std.sys.Fs.open(path, .Read)?
+    let bytes = try { std.sys.Fs.read_exact_at(fd, 0, limit)? } catch { e => { std.sys.Fs.close(move fd)?; fail e } }
+    std.sys.Fs.close(move fd)?
+    (move bytes, size)
+}
+
+priv fn whole(path: str) -> (Vec<u8>, u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let bytes = std.sys.Fs.read(path)?
+    let size = bytes.len()
+    (move bytes, size)
+}
+
+/// An output image, served at `Options.image_base` + `path`.
+pub struct Image { path: str, mime: str, data: Vec<u8> }
+
+/// One part of a document: HTML, and the output images it links.
+pub struct Part { html: std.bytes.Bytes, images: Vec<Image> }
+
+pub enum Unreadable {
+    NotNotebook { reason: str },
+    /// Not text. Quick Look then shows its own preview (the file's icon).
+    Binary,
+}
+
+@derive(Copy, Eq)
+priv enum Body {
+    /// A text file, highlighted in blocks; one part each.
+    Text,
+    /// Rows in a CSV or TSV file.
+    Table,
+    /// Notebook cells, rendered in waves; one part each.
+    Cells,
+    /// Markdown: one part.
+    Markdown,
+    Done,
+}
+
+/// A document in parts, in order, so that the start of a large file shows
+/// before the rest is done. The first part holds the document's head and its
+/// first screen; joined, the parts are the whole document. Each `next` call
+/// does the work for its part (CPU-bound, parallel).
+pub struct Stream {
+    body: Body,
+    /// The start of the document; sent with the first part.
+    head: Option<std.bytes.Bytes>,
+    nonce: str,
+    layout: str,
+    opts: Options,
+    math: bool,
+    line: u64,
+    /// Shown at the end of a text file: it was cut at `TEXT_LIMIT`.
+    note: Option<str>,
+    text: Vec<u8>,
+    engine: Engine,
+    rows: Rows,
+    notebook: Notebook,
+    at: u64,
+    /// R or Quarto Markdown, with code chunks.
+    chunks: bool,
+}
+
+/// Largest Markdown file that is rendered as a document. Its rendering does
+/// not come in parts, so a larger file shows as highlighted Markdown source,
+/// which does.
+priv const MARKDOWN_LIMIT: u64 = 4_194_304
+
+/// The first part of a text file takes more blocks until it has this many
+/// rows (a screen is 48 rows at Quick Look's 1000 px) or `FIRST_HTML` bytes.
+/// A full first block (16 KB of text) passes the byte budget, so the first
+/// part does not wait for a wave; one cut short by a long line takes that
+/// line's blocks, which cost little.
+priv const FIRST_ROWS: u64 = 60
+priv const FIRST_HTML: u64 = 16_384
+/// Lines that get a number. Each number is text in the page, so a file of
+/// many short lines (such as a log of blank lines) would grow without end;
+/// after this many lines, the gutter stays empty.
+priv const GUTTER_LINES: u64 = 1_000_000
+
+/// Starts any file Peek shows: a notebook, Markdown, or other text (code,
+/// data, logs). `name`, the file name, picks the renderer and the grammar,
+/// and is the title.
+pub fn Stream.new(hl: Highlighter, name: str, move bytes: Vec<u8>, move opts: Options) -> Stream needs { std.sys.Random, std.tasks.Tasks } fails { Unreadable } {
+    let ext = extension(name) ?? ""
+    if ext == "ts" && is_mpeg_ts(bytes) { fail Unreadable.Binary }
+    if ext == "plist" && is_binary_plist(bytes) { bytes = xml_plist(bytes) ?? fail Unreadable.Binary }
+    let s = Stream {
+        body: .Text, head: .None, nonce: nonce(), layout: "nb", opts: move opts, math: false, line: 1, note: .None, text: [],
+        engine: Engine.new(hl, .None, false), rows: Rows.new(',', false), notebook: no_notebook(), at: 0, chunks: false,
+    }
+    s.opts.notify = clean_token(s.opts.notify)
+    if ext == "ipynb" {
+        s.notebook = try { Notebook.parse(if bytes.view_of().is_valid_utf8() { std.mem.take(mut bytes) } else { std.bytes.of_str(lossy(bytes)).view_of().to_vec() })? } catch { BadNotebook { reason } => fail Unreadable.NotNotebook { reason } }
+        s.body = .Cells
+        s.head = .Some(s.start(name))
+        return s
+    }
+    let is_table = ext == "csv" || ext == "tsv"
+    let limit = if is_table { TABLE_LIMIT } else { TEXT_LIMIT }
+    let size = std.num.max(bytes.len(), s.opts.size)
+    let is_cut = size > limit
+    if is_cut { bytes.truncate(limit) }
+    let Some(text) = decode(move bytes) else { fail Unreadable.Binary }
+    s.text = move text
+    if is_table {
+        s.rows = Rows.new(if ext == "csv" { ',' } else { '\t' }, is_cut)
+        s.body = .Table
+        s.layout = "table"
+        s.head = .Some(s.start(name))
+        return s
+    }
+    if is_markdown(ext) && s.text.len() <= MARKDOWN_LIMIT {
+        s.body = .Markdown
+        s.chunks = ext == "rmd" || ext == "qmd"
+        s.head = .Some(s.start(name))
+        return s
+    }
+    let has_ansi = find(s.text, b"\x1b[", 0) is .Some(_)
+    // Old Mac text ends its lines with CR only; WebKit shows them as lines,
+    // so the parsers and the line numbers must see them too. (Not in ANSI
+    // logs: there a `\r` writes over the line.)
+    if !has_ansi && s.text.view_of().count_byte('\n') == 0 {
+        for i in 0..s.text.len() { if s.text[i] == '\r' { s.text[i] = '\n' } }
+    }
+    let script: Option<Notebook> = if s.text.len() <= MARKDOWN_LIMIT { percent_script(ext, s.text) } else { .None }
+    if script is .Some(_) {
+        s.notebook = script ?? no_notebook()
+        s.text = []
+        s.body = .Cells
+        s.head = .Some(s.start(name))
+        return s
+    }
+    if (ext == "json" || ext == "geojson" || ext == "jsonc" || ext == "json5") && has_long_line(s.text) {
+        let more = indent(s.text)
+        if more is .Some(_) { s.text = more ?? [] }
+    }
+    let is_ansi = has_ansi && (ext == "log" || ext == "txt")
+    // The gutter is as wide as the last line number it shows.
+    let lines = s.text.view_of().count_byte('\n') + 1
+    let digits = std.num.max("${std.num.min(lines, GUTTER_LINES)}".len(), 2)
+    // A `\r` writes over the text before it on the same line, which may be in
+    // an earlier block: apply them to the whole text first.
+    if is_ansi { s.text = applied(move s.text) }
+    s.engine = Engine.new(hl, if is_ansi { .None } else { file_grammar(hl, s.text, name) }, is_ansi)
+    s.layout = "code"
+    let head = s.start(name)
+    head.push_str("<pre class=\"hl\" style=\"--gutter:${digits}ch\">")
+    s.head = .Some(move head)
+    if is_cut { s.note = .Some("Showing the first ${megabytes(limit)} MB of ${megabytes(size)} MB.") }
+    s
+}
+
+priv fn no_notebook() -> Notebook { Notebook { json: [], root: .Null, v3: false, cells: [], lang: "" } }
+
+priv fn applied(move text: Vec<u8>) -> Vec<u8> {
+    let Some(out) = carriage_returns(text) else { return text }
+    out.into_vec()
+}
+
+/// Rounded, half to even.
+priv fn megabytes(n: u64) -> u64 {
+    let half: u64 = 524_288
+    let whole = n >> 20
+    let rest = n & 0xFFFFF
+    if rest > half || rest == half && whole % 2 == 1 { whole + 1 } else { whole }
+}
+
+priv fn has_long_line(text: [u8]) -> bool {
+    let at: u64 = 0
+    while at < text.len() {
+        let end = line_end(text, at)
+        if end - at > LONG_LINE { return true }
+        at = end
+    }
+    false
+}
+
+priv fn clean_token(token: str) -> str {
+    let out = ""
+    for c in std.bytes.of_str(token) { if c == '-' || std.text.is_ascii_alnum(c) { out.push_byte(c) } }
+    out
+}
+
+/// The next part; none after the end.
+pub fn Stream.next(mut s: Stream, mut hl: Highlighter) -> Option<Part> needs { std.tasks.Tasks } {
+    if s.body == .Done { return .None }
+    let first = s.head is .Some(_)
+    let html = std.mem.replace(mut s.head, .None) ?? std.bytes.Bytes.new()
+    let found = Found.new(0)
+    let more = match s.body {
+        .Text => s.blocks(mut hl, mut html, first),
+        .Cells => s.wave(mut hl, mut html, mut found),
+        .Table => {
+            let more = s.rows.next(mut html, s.text)
+            if !more { s.note = s.rows.note() }
+            more
+        },
+        .Markdown => {
+            if first {
+                let w = Work.new(hl.pack)
+                html.push_str("<div class=\"md\">")
+                let from = front_matter(s.text)
+                if from > 0 { code_block(hl, mut w, mut html, s.text.view_of()[..from], if s.text[0] == '-' { "yaml" } else { "toml" }) }
+                markdown(hl, mut w, mut html, s.text.view_of()[from..], mut found, "", .Null, s.chunks)
+                html.push_str("</div>")
+            }
+            first
+        },
+        .Done => false,
+    }
+    s.math = s.math || found.math
+    // With math, peek.js posts the messages once KaTeX is done; without
+    // assets there is no peek.js.
+    if first && s.opts.notify != "" && !(found.math && s.opts.asset_base != "") { shown_script(mut html, s.nonce, s.opts.notify) }
+    if !more {
+        // The text or notebook is no longer needed; the host may keep the
+        // stream as long as the page shows.
+        s.body = .Done
+        s.text = []
+        s.notebook = no_notebook()
+        s.tail(mut html)
+    }
+    let Found { images, .. } = found
+    .Some(Part { html: move html, images: move images })
+}
+
+/// Ends the first part (`Options.notify`). Posts "parsed" at once, and
+/// "shown" after the next rendering update, once the first screen is painted:
+/// the parser adds parts to the page without laying it out. `token` holds only
+/// letters, digits and `-`.
+priv fn shown_script(mut html: std.bytes.Bytes, nonce: str, token: str) {
+    html.push_str("<script nonce=\"$nonce\">(m => { m?.postMessage(\"parsed:$token\"); requestAnimationFrame(() => setTimeout(() => m?.postMessage(\"shown:$token\"))) })(window.webkit?.messageHandlers?.peek)</script>")
+}
+
+priv fn Stream.blocks(mut s: Stream, mut hl: Highlighter, mut html: std.bytes.Bytes, first: bool) -> bool needs { std.tasks.Tasks } {
+    let rows: u64 = 0
+    let bytes: u64 = 0
+    while s.engine.next(mut hl, s.text) is .Some(block) {
+        // Off-screen parts skip layout; the height is exact for code, an
+        // estimate for wrapped text. A row is 20.8 px (`main.code pre.hl`).
+        html.push_str("<span class=\"")
+        html.push_str(match block.kind { .Code => "part", .Long => "part long", .Note => "part note" })
+        html.push_str("\" style=\"contain-intrinsic-size:auto 0px auto ${(block.rows * 208 + 9) / 10}px\"")
+        if block.lines > 0 && s.line <= GUTTER_LINES {
+            html.push_str(" data-lines=\"")
+            html.push_u64(s.line)
+            for n in s.line + 1..s.line + block.lines {
+                html.push_byte('\n')
+                html.push_u64(n)
+            }
+            s.line += block.lines
+            html.push_byte('"')
+        }
+        html.push_byte('>')
+        html.push_bytes(block.html)
+        html.push_str("</span>")
+        rows += block.rows
+        bytes += block.html.len()
+        if !first || rows >= FIRST_ROWS || bytes >= FIRST_HTML { break }
+    }
+    rows > 0
+}
+
+/// The start of a document, up to its first part. `layout` is the class of
+/// `<main>`: `nb` (a column of cells or Markdown) or `code` (a whole file,
+/// without a frame). The image error handler loads before the first image.
+/// KaTeX comes in the tail, when the renderer knows if the page has math.
+priv fn Stream.start(s: Stream, title: str) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(CSS.len() + 4096)
+    let nonce = s.nonce
+    // Hosts serve assets from a custom scheme (peek://); allow it by name.
+    let assets = escape(s.opts.asset_base)
+    out.push_str("<!doctype html>\n<html><head><meta charset=\"utf-8\">\n")
+    out.push_str("<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; base-uri 'none'; form-action 'none'; script-src 'nonce-$nonce'; style-src 'unsafe-inline' 'self' file: $assets; font-src 'self' file: data: $assets; img-src 'self' file: data: $assets\">\n")
+    out.push_str("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<meta name=\"color-scheme\" content=\"light dark\">\n<title>")
+    escape_into(mut out, std.bytes.of_str(title))
+    out.push_str("</title>\n<style>")
+    out.push_str(CSS)
+    out.push_str("</style>\n")
+    if s.layout == "nb" && s.opts.asset_base != "" {
+        out.push_str("<script nonce=\"$nonce\" src=\"${assets}peek.js\" data-token=\"${s.opts.notify}\"></script>")
+    }
+    out.push_str("\n</head><body><main class=\"${s.layout}\">\n")
+    if s.layout == "table" { out.push_str("<table class=\"delimited\"><tbody>") }
+    out
+}
+
+/// The end of the document: KaTeX when a part may hold math. It loads last,
+/// so it typesets once all parts are in.
+priv fn Stream.tail(s: Stream, mut out: std.bytes.Bytes) {
+    if s.layout == "table" { out.push_str("</tbody></table>") }
+    if s.note is .Some(note) { out.push_str("<span class=\"part note\">${escape(note)}</span>") }
+    out.push_str(if s.layout == "code" { "</pre></main>" } else { "</main>" })
+    if s.opts.asset_base != "" && s.math {
+        let base = escape(s.opts.asset_base)
+        out.push_str("\n<link rel=\"stylesheet\" href=\"${base}katex/katex.min.css\">")
+        out.push_str("\n<script defer nonce=\"${s.nonce}\" src=\"${base}katex/katex.min.js\"></script>")
+        out.push_str("\n<script defer nonce=\"${s.nonce}\" src=\"${base}katex/contrib/auto-render.min.js\"></script>")
+    }
+    out.push_str("</body></html>\n")
+}
+
+/// Unpredictable per render: unknown to the author when the file was
+/// written.
+pub fn nonce() -> str needs { std.sys.Random } {
+    let out = std.bytes.Bytes.new()
+    // Without random bytes no script may run; an empty nonce matches none.
+    let bytes = try { std.sys.Random.bytes(16)? } catch { std.os.Errno { .. } => [] }
+    for b in bytes { out.push_hex(b.to_u64(), 2, .Lower) }
+    out.into_str_lossy()
+}
+
+/// Text from UTF-8 (with or without a byte order mark) or UTF-16 with a byte
+/// order mark; other bytes are read as Latin-1. `None`: binary. The end may be
+/// cut inside a character: that character is dropped.
+pub fn decode(move bytes: Vec<u8>) -> Option<Vec<u8>> {
+    if bytes.view_of().starts_with(b"\xff\xfe") { return .Some(from_utf16(bytes.view_of()[2..], 0)) }
+    if bytes.view_of().starts_with(b"\xfe\xff") { return .Some(from_utf16(bytes.view_of()[2..], 1)) }
+    for c in bytes.view_of()[..std.num.min(bytes.len(), 8192)] { if c == 0 { return .None } }
+    let from: u64 = if bytes.view_of().starts_with(b"\xef\xbb\xbf") { 3 } else { 0 }
+    // At most three bytes at the end can be a cut character.
+    let end = bytes.len()
+    let last = floor_char(bytes, if end > from { end - 1 } else { from })
+    let cut = last >= from && last < end && end - last < char_size(bytes[last])
+    let whole = if cut { last } else { end }
+    if bytes.view_of()[from..whole].is_valid_utf8() {
+        if from == 0 && whole == end { return .Some(move bytes) }
+        let out: Vec<u8> = []
+        out.push_bytes(bytes.view_of()[from..whole])
+        return .Some(move out)
+    }
+    let out = std.bytes.Bytes.with_capacity(bytes.len() + bytes.len() / 8)
+    for c in bytes.view_of()[from..] { let _ = out.push_scalar(c.to_u32()) }
+    .Some(out.into_vec())
+}
+
+/// Bytes in the character that starts with `c`.
+priv fn char_size(c: u8) -> u64 { if c >= 0xF0 && c < 0xF5 { 4 } else if c >= 0xE0 && c < 0xF0 { 3 } else if c >= 0xC2 && c < 0xE0 { 2 } else { 1 } }
+
+/// UTF-16 without its byte order mark. `low`: the place of a unit's low byte.
+priv fn from_utf16(b: [u8], low: u64) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(b.len())
+    let i: u64 = 0
+    while i + 1 < b.len() {
+        let c = unit(b, i, low)
+        i += 2
+        if c >= 0xD800 && c < 0xDC00 && i + 1 < b.len() {
+            let d = unit(b, i, low)
+            if d >= 0xDC00 && d < 0xE000 {
+                i += 2
+                c = 0x10000 + ((c - 0xD800) << 10) + (d - 0xDC00)
+            }
+        }
+        let _ = out.push_scalar(if c >= 0xD800 && c < 0xE000 { 0xFFFD } else { c })
+    }
+    out.into_vec()
+}
+
+priv fn unit(b: [u8], i: u64, low: u64) -> u32 { b[i + low].to_u32() | (b[i + 1 - low].to_u32() << 8) }
+
+/// Whether a `.ts` file is an MPEG transport stream (video), not TypeScript.
+/// Video has a sync byte (0x47) every 188 bytes from some start in the first
+/// packet, and bytes that are not UTF-8 text. Both must hold: TypeScript can
+/// have `G` at those places, and a recording may start in the middle of a
+/// packet.
+pub fn is_mpeg_ts(bytes: [u8]) -> bool {
+    let head = bytes[..std.num.min(bytes.len(), 1504)]
+    // Text with a byte order mark (UTF-8 or UTF-16) is never video.
+    if head.starts_with(b"\xef\xbb\xbf") || head.starts_with(b"\xff\xfe") || head.starts_with(b"\xfe\xff") { return false }
+    let last = if head.len() > 0 { floor_char(head, head.len() - 1) } else { 0 }
+    let end = if last < head.len() && head.len() - last < char_size(head[last]) { last } else { head.len() }
+    if head[..end].is_valid_utf8() && head[..end].count_byte(0) == 0 { return false }
+    // At least three packets, so that a short Latin-1 text with a `G` or two
+    // at those places stays text.
+    for start in 0..std.num.min(head.len(), 188) {
+        let at = start
+        let marks: u64 = 0
+        while at < head.len() && head[at] == 0x47 { at += 188; marks += 1 }
+        if at >= head.len() && marks >= 3 { return true }
+    }
+    false
+}

@@ -1,0 +1,66 @@
+/// `peek GRAMMARS FILE`: prints the page of a file Peek shows. With more
+/// arguments (`peek GRAMMARS --into DIR FILE…`), writes one page per file.
+/// `peek GRAMMARS --thumbnail FILE…` prints the lines of each thumbnail, each
+/// run as its class and its text.
+namespace peek.cli
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Random } { provide { std.tasks.PoolTasks } { print_pages() } }
+
+priv fn print_pages() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Random, std.tasks.Tasks } {
+    let args = std.os.args()
+    if args.len() < 2 {
+        std.sys.Stdio.eprintln("usage: peek GRAMMARS [--into DIR] FILE…")
+        return 2
+    }
+    let hl = try { peek.Highlighter.new(peek.Pack.open(args[0])?) } catch {
+        _ => { std.sys.Stdio.eprintln("peek: ${args[0]}: not a grammar pack"); return 1 },
+    }
+    defer hl.close()
+    let into = if args.len() > 3 && args[1] == "--into" { args[2].clone() } else { "" }
+    if args.len() > 2 && args[1] == "--thumbnail" { return print_thumbnails(hl, args.view_of()[2..]) }
+    // As in the app, for tests.
+    let options = if std.sys.Env.var("PEEK_HOST") is .None { peek.Options {} } else { peek.Options { asset_base: "peek://a/", image_base: "peek://i/", notify: "t-1" } }
+    let code: u8 = 0
+    let from: u64 = if into == "" { 1 } else { 3 }
+    for path in args.view_of()[from..] {
+        let name = std.path.file_name_view(path) ?? path
+        let (bytes, size) = try { peek.read_file(path, name)? } catch { _ => { std.sys.Stdio.eprintln("peek: $path: cannot read it"); code = 1; continue } }
+        options.size = size
+        let page = std.bytes.Bytes.new()
+        try {
+            let s = peek.Stream.new(hl, name, move bytes, options.clone())?
+            while s.next(mut hl) is .Some(part) { page.push_bytes(part.html) }
+            if into == "" { std.sys.Stdio.write_out(page.view_of())? } else { std.sys.Fs.write("$into/$name.html", page.into_vec())? }
+        } catch {
+            peek.Unreadable.Binary => { std.sys.Stdio.eprintln("peek: $path: this is a binary file; Peek shows only text"); code = 3 },
+            peek.Unreadable.NotNotebook { reason } => { std.sys.Stdio.eprintln("peek: $path: not a valid notebook: $reason"); code = 3 },
+            _ => { std.sys.Stdio.eprintln("peek: $path: cannot write the page"); code = 1 },
+        }
+    }
+    code
+}
+
+priv fn print_thumbnails(hl: peek.Highlighter, paths: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let out = std.bytes.Bytes.new()
+    for path in paths {
+        let name = std.path.file_name_view(path) ?? path
+        let bytes = try { std.sys.Fs.read(path)? } catch { _ => { std.sys.Stdio.eprintln("peek: $path: cannot read it"); return 1 } }
+        out.push_str("== $name\n")
+        let Some(lines) = peek.thumbnail(hl, name, bytes) else { continue }
+        for line in lines {
+            for ink in line {
+                out.push_byte(if ink.class == 0 { '-' } else { ink.class })
+                out.push_str(ink.text)
+                out.push_byte(31)
+            }
+            out.push_byte('\n')
+        }
+    }
+    for dark in [false, true] {
+        let p = peek.Palette.of(dark)
+        out.push_str("palette ${p.background} ${p.foreground}")
+        for (_, rgb) in p.classes { out.push_str(" $rgb") }
+        out.push_byte('\n')
+    }
+    try { std.sys.Stdio.write_out(out.view_of())?; 0 } catch { _ => 1 }
+}

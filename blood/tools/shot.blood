@@ -1,0 +1,111 @@
+/// `shot FILE OUT.png [dark]`: the preview of a file as Quick Look gets it,
+/// from the extension's own view controller in a window off screen.
+/// `shot --thumbnail SIZE FILE OUT.png [dark]`: its thumbnail, SIZE points
+/// wide at two pixels per point. Needs `grammars.pack` and `Web` beside the
+/// program (see `build-app.sh`).
+namespace peek.shot
+
+pub extern service Shot {
+    @objc_class("NSApplication") fn application_class() -> objc.ObjcClass;
+    @objc_class("NSWindow") fn window_class() -> objc.ObjcClass;
+    @objc_class("NSBitmapImageRep") fn bitmap_class() -> objc.ObjcClass;
+    @objc("sharedApplication") fn application(cls: objc.ObjcClass) -> peek.mac.Obj;
+    @objc("setActivationPolicy:") fn set_policy(app: peek.mac.Obj, policy: i64) -> u8;
+    @objc("setAppearance:") fn set_appearance(app: peek.mac.Obj, appearance: Option<peek.mac.Obj>);
+    @objc("appearanceNamed:") fn appearance(cls: objc.ObjcClass, name: peek.mac.Obj) -> Option<peek.mac.Obj>;
+    @objc("run") fn run_app(app: peek.mac.Obj);
+    @objc("windowWithContentViewController:") fn window(cls: objc.ObjcClass, controller: peek.mac.Obj) -> peek.mac.Obj;
+    @objc("orderBack:") fn order_back(window: peek.mac.Obj, sender: Option<peek.mac.Obj>);
+    @objc("setFrameOrigin:") fn set_origin(window: peek.mac.Obj, move origin: objc.CgPoint);
+    @objc("preparePreviewOfFileAtURL:completionHandler:") fn prepare(controller: peek.mac.Obj, url: peek.mac.Obj, ready: objc.ObjcBlock<fn(Option<peek.mac.Obj>) -> ()>);
+    @objc("takeSnapshotWithConfiguration:completionHandler:") fn snapshot(view: peek.mac.Obj, configuration: Option<peek.mac.Obj>, done: objc.ObjcBlock<fn(Option<peek.mac.Obj>, Option<peek.mac.Obj>) -> ()>);
+    @objc("TIFFRepresentation") fn tiff(image: peek.mac.Obj) -> Option<peek.mac.Obj>;
+    @objc("imageRepWithData:") fn bitmap(cls: objc.ObjcClass, data: peek.mac.Obj) -> Option<peek.mac.Obj>;
+    @objc("initWithCGImage:") fn init_bitmap(rep: peek.mac.Obj, image: peek.mac.Obj) -> peek.mac.Obj;
+    @objc("representationUsingType:properties:") fn encode(rep: peek.mac.Obj, kind: u64, properties: peek.mac.Obj) -> Option<peek.mac.Obj>;
+    @objc("dictionary") fn no_properties(cls: objc.ObjcClass) -> peek.mac.Obj;
+    @objc("writeToFile:atomically:") fn write(data: peek.mac.Obj, path: peek.mac.Obj, atomically: u8) -> u8;
+    @objc("localizedDescription") fn reason(error: peek.mac.Obj) -> peek.mac.Obj;
+    @objc_block("repeatable") fn ready_block(f: (Option<peek.mac.Obj>) -> ()) -> objc.ObjcBlock<fn(Option<peek.mac.Obj>) -> ()>;
+    @objc_block("repeatable") fn image_block(f: (Option<peek.mac.Obj>, Option<peek.mac.Obj>) -> ()) -> objc.ObjcBlock<fn(Option<peek.mac.Obj>, Option<peek.mac.Obj>) -> ()>;
+    fn colour_space(name: peek.mac.Obj) -> peek.mac.Obj = "CGColorSpaceCreateWithName";
+    fn bitmap_context(data: u64, width: u64, height: u64, bits: u64, row: u64, space: peek.mac.Obj, info: u32) -> u64 = "CGBitmapContextCreate";
+    fn image(context: u64) -> peek.mac.Obj = "CGBitmapContextCreateImage";
+    fn exit(code: i32) = "exit";
+    @c_symbol("peek_shoot") fn shoot_cb() -> std.ffi.CFn<fn(u64) -> ()>;
+}
+
+priv struct Plan { view: u64, out: str }
+
+priv extern service Entry { fn run() -> u8 = "peek_run_shot"; }
+
+pub fn main() -> u8 { provide { Entry } { Entry.run() } }
+
+@c_fn("peek_run_shot")
+pub fn run() -> u8 {
+    provide { std.Unsafe } { provide { peek.mac.Mac, peek.preview.Web, peek.icon.Draw, Shot, objc.Runtime, objc.BlockSys, objc.DarwinBlockRuntime, std.sys.Host } {
+        let args = std.os.args()
+        let dark = args.len() > 0 && args[args.len() - 1] == "dark"
+        if args.len() < 2 {
+            std.sys.Stdio.eprintln("usage: shot [--thumbnail SIZE] FILE OUT.png [dark]")
+            return 2
+        }
+        if args[0] == "--thumbnail" && args.len() >= 4 { return shoot_thumbnail(args[1], args[2], args[3], dark) }
+        let app = Shot.application(Shot.application_class())
+        // 2: no Dock icon.
+        let _ = Shot.set_policy(app, 2)
+        Shot.set_appearance(app, Shot.appearance(peek.icon.Draw.appearance_class(), peek.mac.text(if dark { "NSAppearanceNameDarkAqua" } else { "NSAppearanceNameAqua" })))
+        peek.preview.make_classes()
+        let Some(cls) = objc.Runtime.get_class(c"PeekPreviewController") else { return 1 }
+        let controller = peek.mac.Mac.new(cls)
+        let window = Shot.window(Shot.window_class(), controller)
+        Shot.set_origin(window, objc.CgPoint.new(-3000.0, 0.0))
+        Shot.order_back(window, .None)
+        let plan = std.hot.box_new_shared<Plan>(Plan { view: peek.preview.Web.view(controller).raw(), out: args[1].clone() })
+        let start = std.sys.Clock.now()
+        let ready = Shot.ready_block({ error =>
+            if error is .Some(e) {
+                std.sys.Stdio.eprintln("no preview: ${peek.mac.string(.Some(Shot.reason(e)))}")
+                Shot.exit(3)
+            }
+            std.sys.Stdio.eprintln("ready after ${(std.sys.Clock.now() - start) / 1_000_000} ms")
+            // The other parts, and the images.
+            peek.mac.Mac.at(peek.mac.Mac.time(0, 1_500_000_000), peek.mac.Mac.main_queue().raw(), plan, Shot.shoot_cb().raw())
+        })
+        Shot.prepare(controller, peek.mac.Mac.file_url(peek.mac.Mac.url_class(), peek.mac.text(args[0])), ready)
+        objc.block_release(move ready)
+        Shot.run_app(app)
+        0
+    } }
+}
+
+@c_fn("peek_shoot")
+pub fn shoot(plan: u64) {
+    provide { std.Unsafe } { provide { peek.mac.Mac, Shot, objc.BlockSys, objc.DarwinBlockRuntime, std.sys.Host } {
+        let view = std.hot.with_box<Plan, u64>(plan, { p: Plan => p.view })
+        let done = Shot.image_block({ image, _error =>
+            let out = std.hot.with_box<Plan, str>(plan, { p: Plan => p.out.clone() })
+            let saved = if image is .Some(i) { if Shot.tiff(i) is .Some(t) { save(Shot.bitmap(Shot.bitmap_class(), t), out) } else { false } } else { false }
+            Shot.exit(if saved { 0 } else { 1 })
+        })
+        Shot.snapshot(peek.mac.Obj.of(view), .None, done)
+        objc.block_release(move done)
+    } }
+}
+
+/// Writes a PNG file.
+priv fn save(rep: Option<peek.mac.Obj>, out: str) -> bool needs { peek.mac.Mac, Shot } {
+    let Some(rep) = rep else { return false }
+    // 4: NSBitmapImageFileTypePNG.
+    let Some(png) = Shot.encode(rep, 4, Shot.no_properties(peek.mac.Mac.dictionary_class())) else { return false }
+    Shot.write(png, peek.mac.text(out), 1) != 0
+}
+
+priv fn shoot_thumbnail(size: str, path: str, out: str, dark: bool) -> u8 needs { peek.mac.Mac, peek.icon.Draw, Shot, std.sys.Fs, std.sys.Stdio, std.Unsafe } {
+    let side = try { std.num.parse_u64(size)? } catch { _ => return 2 }
+    let Some(lines) = peek.icon.read_lines(path) else { std.sys.Stdio.eprintln("no thumbnail"); return 3 }
+    // 1: alpha last, premultiplied.
+    let context = Shot.bitmap_context(0, side * 2, side * 2, 8, 0, Shot.colour_space(peek.mac.text("kCGColorSpaceSRGB")), 1)
+    peek.icon.draw_lines(lines, objc.CgSize.new(side.to_f64(), side.to_f64()), context, dark)
+    if save(.Some(Shot.init_bitmap(peek.mac.Mac.alloc(Shot.bitmap_class()), Shot.image(context))), out) { 0 } else { 1 }
+}

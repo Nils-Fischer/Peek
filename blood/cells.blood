@@ -1,0 +1,513 @@
+/// Notebook cells and their outputs.
+namespace peek
+
+/// What rendering a cell found besides its HTML.
+pub struct Found {
+    cell: u64,
+    /// The cell may hold TeX for KaTeX.
+    math: bool,
+    images: Vec<Image>,
+    /// Attachment name → its path in `images`, so each is stored once.
+    paths: Map<str, str>,
+    /// Bytes of attachment `data:` URIs written so far (without an image
+    /// base).
+    inlined: u64,
+}
+
+pub fn Found.new(cell: u64) -> Found { Found { cell, math: false, images: [], paths: Map.new(), inlined: 0 } }
+
+/// Most attachment data one Markdown cell may embed. Each reference to an
+/// attachment repeats its data, so without a limit a small notebook could
+/// produce gigabytes of HTML.
+priv const INLINE_LIMIT: u64 = 33_554_432
+
+/// Estimated height of the first wave of cells, in px: a screen and more.
+priv const FIRST_PX: u64 = 2_000
+/// Estimated height of a later wave.
+priv const WAVE_PX: u64 = 40_000
+/// Cells that one task renders with one parser.
+priv const TASK_CELLS: u64 = 4
+
+priv const OUTPUT_LINES: u64 = 1_000
+priv const OUTPUT_BYTES: u64 = 131_072
+
+/// Some cells of a wave: from, to.
+priv struct Rendered { html: std.bytes.Bytes, math: bool, images: Vec<Image>, own: Table }
+
+/// Renders the next wave. Its cells render in parallel; nearly all the time
+/// goes to highlighting. False when no cells are left.
+pub fn Stream.wave(mut s: Stream, mut hl: Highlighter, mut out: std.bytes.Bytes, mut found: Found) -> bool needs { std.tasks.Tasks } {
+    let start = s.at
+    let end = start
+    let height: u64 = 0
+    let budget = if start == 0 { FIRST_PX } else { WAVE_PX }
+    while end < s.notebook.cells.len() && (end == start || height < budget) {
+        height += s.notebook.cells[end].height
+        end += 1
+    }
+    s.at = end
+    let tasks: Vec<(u64, u64)> = []
+    let at = start
+    while at < end {
+        let to = std.num.min(at + TASK_CELLS, end)
+        tasks.push((at, to))
+        at = to
+    }
+    let done = {
+        let view_hl: view Highlighter = hl
+        let nb: view Notebook = s.notebook
+        let base: view str = s.opts.image_base
+        std.tasks.par_map_dynamic(tasks.view_of(), 1, { t => render_cells(view_hl, nb, base, t.0, t.1) })
+    }
+    for r in move done {
+        let Rendered { html, math, images, own } = r
+        out.push_bytes(html)
+        found.math = found.math || math
+        for image in move images { found.images.push(move image) }
+        hl.table.merge(move own)
+    }
+    end > start
+}
+
+priv fn render_cells(hl: Highlighter, nb: Notebook, base: str, from: u64, to: u64) -> Rendered {
+    let w = Work.new(hl.pack)
+    let html = std.bytes.Bytes.new()
+    let math = false
+    let images: Vec<Image> = []
+    for i in from..to {
+        let found = Found.new(i)
+        render_cell(hl, mut w, mut html, mut found, nb, base, i)
+        math = math || found.math
+        let Found { images: more, .. } = found
+        for image in move more { images.push(move image) }
+    }
+    let Work { own, .. } = w
+    Rendered { html: move html, math, images: move images, own: move own }
+}
+
+priv fn render_cell(hl: Highlighter, mut w: Work, mut out: std.bytes.Bytes, mut found: Found, nb: Notebook, base: str, i: u64) {
+    let c: view Cell = nb.cells[i]
+    if c.kind == .Unknown { return }
+    if nb.json.len() > 0 {
+        let node = try { std.json.Value.parse_bytes(nb.json.view_of()[c.from..c.to])? } catch { std.json.Bad { .. } => return }
+        render_node(hl, mut w, mut out, mut found, nb, base, i, std.bytes.of_str(cell_source(node, false) ?? ""), node)
+    } else if nb.node(i) is .Some(node) {
+        render_node(hl, mut w, mut out, mut found, nb, base, i, std.bytes.of_str(cell_source(node, nb.v3) ?? ""), node)
+    } else {
+        render_node(hl, mut w, mut out, mut found, nb, base, i, std.bytes.of_str(c.source), .Null)
+    }
+}
+
+/// `node`: the cell in the JSON.
+priv fn render_node(hl: Highlighter, mut w: Work, mut out: std.bytes.Bytes, mut found: Found, nb: Notebook, base: str, i: u64, source: [u8], node: std.json.Value) {
+    let c: view Cell = nb.cells[i]
+    let kind = match c.kind { .Code => "code", .Markdown => "markdown", _ => "raw" }
+    out.push_str("<div class=\"cell $kind\" style=\"contain-intrinsic-size:auto ${c.height}px\">")
+    match c.kind {
+        .Markdown => {
+            out.push_str("<div class=\"prompt\"></div><div class=\"md\">")
+            // Images pasted into the cell, linked as `attachment:<name>`.
+            if node.get_view("attachments") is .Some(a) { markdown(hl, mut w, mut out, source, mut found, base, a, false) } else { markdown(hl, mut w, mut out, source, mut found, base, .Null, false) }
+            out.push_str("</div></div>\n")
+        },
+        .Code => {
+            code_input(hl, mut w, mut out, source, nb.lang, c.count)
+            if node.get_view("outputs") is .Some(outputs) { render_outputs(mut out, mut found, hl, mut w, outputs, nb.v3, base) }
+            out.push_str("</div>\n")
+        },
+        _ => {
+            out.push_str("<div class=\"prompt\"></div><pre class=\"raw\">")
+            escape_into(mut out, source)
+            out.push_str("</pre></div>\n")
+        },
+    }
+}
+
+priv fn push_count(mut out: std.bytes.Bytes, count: Option<u64>) {
+    if count is .Some(n) { out.push_u64(n) } else { out.push_str("\u{a0}") }
+}
+
+pub fn code_input(hl: Highlighter, mut w: Work, mut out: std.bytes.Bytes, source: [u8], lang: str, count: Option<u64>) {
+    out.push_str("<div class=\"prompt in\">[")
+    push_count(mut out, count)
+    out.push_str("]:</div><div class=\"input\">")
+    code_block(hl, mut w, mut out, source, lang)
+    out.push_str("</div>")
+}
+
+priv fn render_outputs(mut out: std.bytes.Bytes, mut found: Found, hl: Highlighter, mut w: Work, outputs: std.json.Value, v3: bool, base: str) {
+    let i: u64 = 0
+    while outputs.at_view(i) is .Some(o) {
+        i += 1
+        match output_kind(o, v3) {
+            .Stream => {
+                // Like Jupyter, join consecutive chunks of the same stream,
+                // so `\r` progress updates collapse to their final state.
+                let joined = StreamText { text: [], lines: 0, cut: false }
+                joined.push_all(o)
+                let stderr = is_stderr(o, v3)
+                while outputs.at_view(i) is .Some(next) {
+                    if !same_stream(o, next, v3) { break }
+                    joined.push_all(next)
+                    i += 1
+                }
+                out.push_str(if stderr { "<div class=\"prompt\"></div><div class=\"output stream stderr\"><pre>" } else { "<div class=\"prompt\"></div><div class=\"output stream stdout\"><pre>" })
+                ansi_html(mut out, joined.text)
+                out.push_str("</pre>")
+                if joined.cut { out.push_str("<div class=\"output-note\">Some stream output was cut.</div>") }
+                out.push_str("</div>")
+            },
+            .Result => {
+                out.push_str("<div class=\"prompt out\">[")
+                push_count(mut out, output_count(o, v3))
+                out.push_str("]:</div><div class=\"output result\">")
+                render_bundle(hl, mut w, mut out, mut found, o, v3, base)
+                out.push_str("</div>")
+            },
+            .Display => {
+                out.push_str("<div class=\"prompt\"></div><div class=\"output display\">")
+                render_bundle(hl, mut w, mut out, mut found, o, v3, base)
+                out.push_str("</div>")
+            },
+            .Error => {
+                out.push_str("<div class=\"prompt\"></div><div class=\"output error\"><pre>")
+                ansi_html(mut out, std.bytes.of_str(error_text(o)))
+                out.push_str("</pre></div>")
+            },
+            .Unknown => (),
+        }
+    }
+}
+
+/// The name of an output's stream: 0 standard output, 1 standard error, 2
+/// another.
+priv fn stream_id(o: std.json.Value, v3: bool) -> u8 {
+    let name = if v3 && str_field(o, "stream") is .Some(name) { name } else { str_field(o, "name") ?? "stdout" }
+    match name { "stdout" => 0, "stderr" => 1, _ => 2 }
+}
+
+priv fn same_stream(o: std.json.Value, next: std.json.Value, v3: bool) -> bool { output_kind(next, v3) == .Stream && stream_id(o, v3) == stream_id(next, v3) }
+
+priv fn error_text(o: std.json.Value) -> str {
+    let out = ""
+    if o.get_view("traceback") is .Some(lines) {
+        for i in 0..lines.len() {
+            let Some(line) = lines.at_view(i) else { break }
+            if i > 0 { out.push("\n") }
+            if line.as_str_view() is .Some(line) { out.push(line) }
+        }
+        if lines.len() > 0 { return out }
+    }
+    "${str_field(o, "ename") ?? ""}: ${str_field(o, "evalue") ?? ""}"
+}
+
+/// Stream output, cut at `OUTPUT_LINES` lines and `OUTPUT_BYTES` bytes.
+priv struct StreamText { text: Vec<u8>, lines: u64, cut: bool }
+
+priv fn StreamText.push_all(mut t: StreamText, o: std.json.Value) {
+    let Some(v) = o.get_view("text") else { return }
+    if v.as_str_view() is .Some(s) { return t.push_chunk(std.bytes.of_str(s)) }
+    for i in 0..v.len() {
+        let Some(part) = v.at_view(i) else { break }
+        if part.as_str_view() is .Some(s) { t.push_chunk(std.bytes.of_str(s)) }
+    }
+}
+
+priv fn StreamText.push_chunk(mut t: StreamText, chunk: [u8]) {
+    if t.cut || chunk.len() == 0 { return }
+    let end = if t.lines == OUTPUT_LINES { 0 } else { floor_char(chunk, OUTPUT_BYTES - t.text.len()) }
+    for at in 0..end {
+        if chunk[at] != '\n' { continue }
+        t.lines += 1
+        if t.lines == OUTPUT_LINES {
+            end = at + 1
+            break
+        }
+    }
+    t.text.push_bytes(chunk[..end])
+    t.cut = end < chunk.len()
+}
+
+/// MIME types whose output needs JavaScript to show (widgets, interactive
+/// charts). Scripts do not run here.
+priv const NEEDS_JS: [str; 7] = [
+    "application/vnd.jupyter.widget-view",
+    "application/vnd.plotly",
+    "application/vnd.vegalite",
+    "application/vnd.vega.",
+    "application/vnd.bokehjs",
+    "application/vnd.holoviews",
+    "application/javascript",
+]
+priv const IMAGE_PREFIX: [str; 1] = ["image/"]
+
+/// Picks the richest MIME type Peek can show, in Jupyter's priority order
+/// (minus `application/javascript`, which never runs here).
+priv fn render_bundle(hl: Highlighter, mut w: Work, mut out: std.bytes.Bytes, mut found: Found, o: std.json.Value, v3: bool, base: str) {
+    if is_short(o, v3) { return render_data(hl, mut w, mut out, mut found, o, o, true, base) }
+    if o.get_view("data") is .Some(data) { render_data(hl, mut w, mut out, mut found, o, data, false, base) }
+}
+
+priv fn render_data(hl: Highlighter, mut w: Work, mut out: std.bytes.Bytes, mut found: Found, o: std.json.Value, data: std.json.Value, short: bool, base: str) {
+    if mime_with_prefix(data, short, NEEDS_JS) is .Some(_) { return render_needs_js(mut out, mut found, o, data, short, base) }
+    if mime_text(data, short, "text/html") is .Some(html) {
+        found.math = found.math || may_have_tex(std.bytes.of_str(html))
+        // Custom-styled HTML usually assumes a white page; show it on a light
+        // card. pandas tables follow the page theme.
+        out.push_str(if html.contains("<style") && !html.contains("class=\"dataframe\"") { "<div class=\"html light-card\">" } else { "<div class=\"html\">" })
+        out.push_str(html)
+        return out.push_str("</div>")
+    }
+    if mime_text(data, short, "text/markdown") is .Some(md) {
+        out.push_str("<div class=\"md\">")
+        markdown(hl, mut w, mut out, std.bytes.of_str(md), mut found, "", .Null, false)
+        return out.push_str("</div>")
+    }
+    if mime_text(data, short, "text/latex") is .Some(tex) {
+        found.math = true
+        out.push_str("<div class=\"latex\">")
+        escape_into(mut out, std.bytes.of_str(latex_as_display(tex)))
+        return out.push_str("</div>")
+    }
+    if render_image(mut out, mut found, o, data, short, base) { return }
+    if mime_text(data, short, "text/plain") is .Some(text) {
+        out.push_str("<pre>")
+        ansi_html(mut out, std.bytes.of_str(text))
+        out.push_str("</pre>")
+    }
+}
+
+/// An image: its MIME type and its base64 text.
+priv struct Encoded { mime: str, base64: str }
+
+/// The richest image in `data`. SVG becomes base64 too: it is shown with
+/// `<img>`, so scripts inside it cannot run.
+priv fn best_image(data: std.json.Value, short: bool) -> Option<Encoded> {
+    if mime_text(data, short, "image/svg+xml") is .Some(svg) {
+        return .Some(Encoded { mime: "image/svg+xml", base64: std.enc.base64_str(svg, .Standard) })
+    }
+    for mime in ["image/png", "image/jpeg", "image/gif", "image/webp"] {
+        let Some(text) = mime_text(data, short, mime) else { continue }
+        let b64 = std.bytes.Bytes.with_capacity(text.len())
+        let is_valid = true
+        // Untrusted: only base64 may go into the attribute.
+        for c in std.bytes.of_str(text) {
+            if std.text.is_ascii_space(c) || c == '\x0c' { continue }
+            if !std.text.is_ascii_alnum(c) && c != '+' && c != '/' && c != '=' { is_valid = false; break }
+            b64.push_byte(c)
+        }
+        if is_valid { return .Some(Encoded { mime: mime.clone(), base64: b64.into_str_lossy() }) }
+    }
+    .None
+}
+
+priv fn image_bytes(image: Encoded) -> Option<Vec<u8>> {
+    try { .Some(std.enc.base64_decode_vec(image.base64, .Standard)?) } catch { _ => .None }
+}
+
+/// The richest image in `data`, if any, at the size in the metadata of `o`
+/// (IPython's retina figures store pixels at twice their displayed size). With
+/// an image base, a raster image is decoded into `found.images` and linked;
+/// otherwise it is embedded as a `data:` URI.
+priv fn render_image(mut out: std.bytes.Bytes, mut found: Found, o: std.json.Value, data: std.json.Value, short: bool, base: str) -> bool {
+    let Some(image) = best_image(data, short) else { return false }
+    let (width, height) = image_size(o, short, image.mime)
+    let is_linked = base != "" && image.mime != "image/svg+xml"
+    let no_size = width == 0 && height == 0
+    let bytes: Option<Vec<u8>> = if is_linked || image.mime == "image/jpeg" && no_size { image_bytes(image) } else { .None }
+    if no_size && bytes is .Some(b) {
+        let (w, h): (u64, u64) = match image.mime { "image/png" => png_size(b), "image/jpeg" => jpeg_size(b), _ => (0, 0) }
+        width = w
+        height = h
+    }
+    out.push_str("<img alt=\"")
+    escape_into(mut out, std.bytes.of_str(image_alt(data, short)))
+    out.push_str("\" src=\"")
+    let linked = false
+    if is_linked && bytes is .Some(b) {
+        out.push_str(escape("$base${store_image(mut found, image.mime, move b, "")}"))
+        out.push_str("\" loading=\"lazy\" decoding=\"async\"")
+        linked = true
+    }
+    if !linked { out.push_str("data:${image.mime};base64,"); out.push_str(image.base64); out.push_str("\"") }
+    if width > 0 { out.push_str(" width=\"$width\"") }
+    if height > 0 { out.push_str(" height=\"$height\"") }
+    out.push_str(">")
+    true
+}
+
+priv fn be16(b: [u8], at: u64) -> u64 { (b[at].to_u64() << 8) | b[at + 1].to_u64() }
+
+/// Pixel size from a PNG header, so the page keeps its layout while the image
+/// loads. Clamped like metadata sizes. Zeros: not known.
+priv fn png_size(png: [u8]) -> (u64, u64) {
+    if png.len() < 24 || !png.starts_with(b"\x89PNG\r\n\x1a\n") || png[12..16] != b"IHDR" { return (0, 0) }
+    let w = (be16(png, 16) << 16) | be16(png, 18)
+    let h = (be16(png, 20) << 16) | be16(png, 22)
+    if w == 0 || h == 0 { (0, 0) } else { (std.num.min(w, MAX_SIDE), std.num.min(h, MAX_SIDE)) }
+}
+
+/// Pixel size from the baseline or progressive JPEG frame header.
+priv fn jpeg_size(jpeg: [u8]) -> (u64, u64) {
+    if !jpeg.starts_with(b"\xff\xd8") { return (0, 0) }
+    let at: u64 = 2
+    while at < jpeg.len() && jpeg[at] == 0xFF {
+        while at < jpeg.len() && jpeg[at] == 0xFF { at += 1 }
+        if at >= jpeg.len() { break }
+        let marker = jpeg[at]
+        at += 1
+        if marker == 0xD9 || marker == 0xDA { break }
+        if marker == 0x01 || marker >= 0xD0 && marker <= 0xD7 { continue }
+        if at + 2 > jpeg.len() { break }
+        let length = be16(jpeg, at)
+        if length < 2 || at + length > jpeg.len() { break }
+        if (marker == 0xC0 || marker == 0xC2) && length >= 8 {
+            let h = be16(jpeg, at + 3)
+            let w = be16(jpeg, at + 5)
+            return if w == 0 || h == 0 { (0, 0) } else { (std.num.min(w, MAX_SIDE), std.num.min(h, MAX_SIDE)) }
+        }
+        at += length
+    }
+    (0, 0)
+}
+
+/// Keeps `bytes` in `found.images`; returns its path under the image base.
+priv fn store_image(mut found: Found, mime: str, move bytes: Vec<u8>, kind: str) -> str {
+    let ext = match mime { "image/jpeg" => "jpg", "image/svg+xml" => "svg", "image/png" => "png", "image/gif" => "gif", _ => "webp" }
+    let path = "${found.cell}-$kind${found.images.len()}.$ext"
+    found.images.push(Image { path: path.clone(), mime: mime.clone(), data: move bytes })
+    path
+}
+
+/// URL for `attachment:<name>` in a Markdown cell. With an image base, each
+/// attachment is stored once and linked; otherwise it is embedded, up to
+/// `INLINE_LIMIT` bytes per cell.
+pub fn attachment_url(mut found: Found, base: str, attachments: std.json.Value, name: str) -> Option<str> {
+    if base != "" && found.paths.lookup(name) is .Some(path) { return .Some("$base$path") }
+    let Some(data) = attachments.get_view(name) else { return .None }
+    let Some(image) = best_image(data, false) else { return .None }
+    if base != "" {
+        let Some(bytes) = image_bytes(image) else { return .None }
+        let path = store_image(mut found, image.mime, move bytes, "a")
+        let _ = found.paths.ensure(name.clone(), path.clone())
+        return .Some("$base$path")
+    }
+    let uri = "data:${image.mime};base64,${image.base64}"
+    found.inlined += uri.len()
+    if found.inlined <= INLINE_LIMIT { .Some(uri) } else { .None }
+}
+
+/// A widget or interactive chart. Shows a static image if the notebook saved
+/// one, else readable text (such as a tqdm progress line), else a note.
+priv fn render_needs_js(mut out: std.bytes.Bytes, mut found: Found, o: std.json.Value, data: std.json.Value, short: bool, base: str) {
+    if render_image(mut out, mut found, o, data, short, base) { return }
+    if mime_text(data, short, "text/plain") is .Some(text) && !is_repr(std.bytes.of_str(text)) {
+        out.push_str("<pre>")
+        ansi_html(mut out, std.bytes.of_str(text))
+        return out.push_str("</pre>")
+    }
+    out.push_str("<div class=\"needs-js\">Interactive output: open the notebook in Jupyter to see it.</div>")
+}
+
+/// A repr such as `HBox(children=(…))` or `alt.Chart(…)` is not useful.
+priv fn is_repr(text: [u8]) -> bool {
+    let i = trimmed_start(text)
+    if i < text.len() && text[i] == '<' { return true }
+    while i < text.len() && (is_word(text[i]) || text[i] == '.') { i += 1 }
+    i < text.len() && text[i] == '('
+}
+
+/// Rough height in px of a cell. With `content-visibility: auto`, WebKit skips
+/// layout of off-screen cells and uses this size instead, so the scroll bar is
+/// about right before the user gets there.
+pub fn cell_height(kind: CellKind, source: [u8], outputs: Option<view std.json.Value>, v3: bool) -> u64 {
+    // Code is 12.5px × 1.45; text is 14px × 1.55.
+    let lines = line_count(source)
+    match kind {
+        .Markdown => lines * 22,
+        .Raw => lines * 18 + 20,
+        .Unknown => 0,
+        .Code => lines * 18 + 20 + if outputs is .Some(all) { outputs_height(all, v3) } else { 0 },
+    }
+}
+
+priv fn outputs_height(outputs: std.json.Value, v3: bool) -> u64 {
+    let height: u64 = 0
+    let i: u64 = 0
+    while outputs.at_view(i) is .Some(o) {
+        i += 1
+        match output_kind(o, v3) {
+            .Stream => {
+                // Next chunks of one stream merge into one text, which is cut
+                // like `StreamText` does: count the lines of each merged run.
+                let joined = StreamText { text: [], lines: 0, cut: false }
+                joined.push_all(o)
+                while outputs.at_view(i) is .Some(next) {
+                    if !same_stream(o, next, v3) { break }
+                    joined.push_all(next)
+                    i += 1
+                }
+                height += line_count(joined.text) * 18
+            },
+            .Error => {
+                if o.get_view("traceback") is .Some(lines) {
+                    for n in 0..lines.len() { if lines.at_view(n) is .Some(line) { height += line_count(std.bytes.of_str(line.as_str() ?? "")) * 18 } }
+                }
+            },
+            .Result | .Display => { height += if is_short(o, v3) { data_height(o, o, true) } else if o.get_view("data") is .Some(data) { data_height(o, data, false) } else { 0 } },
+            .Unknown => (),
+        }
+    }
+    height
+}
+
+priv fn data_height(o: std.json.Value, data: std.json.Value, short: bool) -> u64 {
+    if mime_with_prefix(data, short, IMAGE_PREFIX) is .Some(mime) {
+        let (_, height) = image_size(o, short, mime)
+        return if height > 0 { height } else { 320 }
+    }
+    if mime_text(data, short, "text/html") is .Some(html) { return std.num.max(html.count("<tr"), 1) * 26 + 20 }
+    if mime_text(data, short, "text/plain") is .Some(text) { line_count(std.bytes.of_str(text)) * 18 } else { 0 }
+}
+
+/// Whether HTML may hold TeX that peek.js typesets: its delimiters `$$`, `\(`,
+/// `\[` and `\begin{…}`. Conservative: a backslash or dollar written as an
+/// HTML entity counts too, since the browser decodes it.
+pub fn may_have_tex(html: [u8]) -> bool {
+    for i in 0..html.len() {
+        let rest = html[i..]
+        match html[i] {
+            '$' => if rest.starts_with(b"$$") { return true },
+            '\\' => if rest.starts_with(b"\\(") || rest.starts_with(b"\\[") || rest.starts_with(b"\\begin{") { return true },
+            '&' => if rest.starts_with(b"&bsol;") || rest.starts_with(b"&dollar;") || is_sign_reference(rest) { return true },
+            _ => (),
+        }
+    }
+    false
+}
+
+/// A numeric character reference (`&#92;`, `&#x5C;`, `&#092;`, …) for `\` or
+/// `$`.
+priv fn is_sign_reference(s: [u8]) -> bool {
+    if !s.starts_with(b"&#") { return false }
+    let hex = s.len() > 2 && (s[2] == 'x' || s[2] == 'X')
+    let i: u64 = if hex { 3 } else { 2 }
+    let n: u64 = 0
+    while i < s.len() && n < 0x110000 && (std.text.is_ascii_digit(s[i]) || hex && std.text.is_ascii_hexdigit(s[i])) {
+        let c = std.text.ascii_lower(s[i])
+        n = if hex { n * 16 + if c >= 'a' { c - 'a' + 10 } else { c - '0' }.to_u64() } else { n * 10 + (c - '0').to_u64() }
+        i += 1
+    }
+    n == 92 || n == 36
+}
+
+/// `$$x$$` / `$x$` → `\[x\]`. Other forms (`\begin{…}`) pass through for
+/// KaTeX's environment delimiters.
+priv fn latex_as_display(tex: str) -> str {
+    let t = tex.trim()
+    let b = std.bytes.of_str(t).view_of()
+    let n = b.len()
+    if n >= 4 && b.starts_with(b"$$") && b.ends_with(b"$$") { return "\\[${lossy(b[2..n - 2])}\\]" }
+    if n >= 2 && b[0] == '$' && b[n - 1] == '$' { return "\\[${lossy(b[1..n - 1])}\\]" }
+    t
+}

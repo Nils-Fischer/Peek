@@ -1,0 +1,113 @@
+/// The start of a file as coloured lines, for its Finder thumbnail.
+namespace peek
+
+/// More lines than a thumbnail shows.
+priv const THUMB_LINES: u64 = 40
+/// Bytes of a text file that a thumbnail reads.
+pub const THUMB_TEXT: u64 = 131_072
+/// Largest notebook that gets a thumbnail.
+pub const THUMB_NOTEBOOK: u64 = 16_777_216
+/// Bytes read of each cell, and kept of each line.
+priv const THUMB_SOURCE: u64 = 16_384
+priv const THUMB_WIDTH: u64 = 512
+
+/// Text of one class (see `Run`).
+pub struct Ink { text: str, class: u8 }
+
+/// Colours as 0xRRGGBB, those of the preview.
+pub struct Palette { background: u32, foreground: u32, classes: Vec<(u8, u32)> }
+
+pub fn Palette.of(dark: bool) -> Palette {
+    // The dark block comes second and names the same colours.
+    let at = if dark { CSS.find("(prefers-color-scheme: dark)") ?? 0 } else { 0 }
+    let classes: Vec<(u8, u32)> = []
+    for c in b"csnkftvghid" { classes.push((c, colour(at, "--hl-${lossy([c])}:"))) }
+    Palette { background: colour(at, "--bg:"), foreground: colour(at, "--fg:"), classes }
+}
+
+pub fn Palette.ink(p: Palette, class: u8) -> u32 {
+    for (c, rgb) in p.classes { if c == class { return rgb } }
+    p.foreground
+}
+
+/// The colour of the first `name` in `CSS` after `from`.
+priv fn colour(from: u64, name: str) -> u32 {
+    let css = std.bytes.of_str(CSS)
+    let at = (find(css, std.bytes.of_str(name), from) ?? return 0) + name.len()
+    while css[at] == ' ' || css[at] == '#' { at += 1 }
+    let rgb: u32 = 0
+    for c in css.view_of()[at..at + 6] { rgb = (rgb << 4) | (if c <= '9' { c - '0' } else { c - 'a' + 10 }).to_u32() }
+    rgb
+}
+
+/// Up to 40 source lines. None: nothing to draw, or not text.
+pub fn thumbnail(hl: Highlighter, name: str, bytes: [u8]) -> Option<Vec<Vec<Ink>>> {
+    let ext = extension(name) ?? ""
+    let w = Work.new(hl.pack)
+    let lines: Vec<Vec<Ink>> = []
+    if ext == "ipynb" {
+        if bytes.len() > THUMB_NOTEBOOK { return .None }
+        notebook_lines(hl, mut w, mut lines, bytes)?
+    } else {
+        if ext == "ts" && is_mpeg_ts(bytes) { return .None }
+        let text = decode(bytes[..std.num.min(bytes.len(), THUMB_TEXT)].to_vec())?
+        source_lines(hl, mut w, mut lines, text, if is_markdown(ext) { token_grammar(hl, "markdown") } else { file_grammar(hl, text, name) })
+    }
+    if lines.len() == 0 { .None } else { .Some(lines) }
+}
+
+/// Reads only cell types and sources, so a notebook with broken outputs
+/// still gets a thumbnail.
+priv fn notebook_lines(hl: Highlighter, mut w: Work, mut lines: Vec<Vec<Ink>>, json: [u8]) -> Option<()> {
+    let root = try { std.json.Value.parse_bytes(std.bytes.of_str(lossy(json)))? } catch { std.json.Bad { .. } => return .None }
+    let lang = try { language(root)? } catch { BadNotebook { .. } => return .None }
+    let v3 = is_v3(root)
+    let cells = cell_list(root, v3)?
+    for i in 0..cells.len() {
+        let Some(cell) = cells.at_view(i) else { break }
+        let token = match str_field(cell, "cell_type") ?? "" {
+            "code" => lang.clone(),
+            "markdown" | "heading" => "markdown",
+            "raw" | "html" => "",
+            _ => continue,
+        }
+        let source = text_field(cell, "source") ?? ""
+        if source == "" { source = text_field(cell, "input") ?? "" }
+        let source = std.bytes.of_str(source)
+        if is_blank(source) { continue }
+        if lines.len() > 0 { lines.push([]) }
+        source_lines(hl, mut w, mut lines, source.view_of()[..floor_char(source, std.num.min(source.len(), THUMB_SOURCE))], token_grammar(hl, token))
+        if lines.len() >= THUMB_LINES - 1 { break }
+    }
+    .Some(())
+}
+
+/// Adds the lines of `text` until there are `THUMB_LINES`.
+priv fn source_lines(hl: Highlighter, mut w: Work, mut lines: Vec<Vec<Ink>>, text: [u8], g: Option<Grammar>) {
+    let st = if g is .Some(k) { start(hl, k) } else { State.new(0) }
+    let runs: Vec<Run> = []
+    let at: u64 = 0
+    while at < text.len() && lines.len() < THUMB_LINES {
+        let line = text[at..line_end(text, at)]
+        at += line.len()
+        let shown = line.len()
+        while shown > 0 && (line[shown - 1] == '\n' || line[shown - 1] == '\r') { shown -= 1 }
+        shown = floor_char(line, std.num.min(shown, THUMB_WIDTH))
+        let is_long = line.len() > LONG_LINE
+        let coloured = g is .Some(_) && parse_line(hl.pack, hl.table, mut w, mut st, if is_long { EMPTY_LINE[..] } else { line }, mut runs) && !is_long
+        let inks: Vec<Ink> = []
+        if coloured {
+            let from: u64 = 0
+            for i in 0..runs.len() {
+                // Neighbours of one class are one run.
+                if i + 1 < runs.len() && runs[i + 1].class == runs[i].class { continue }
+                let to = std.num.min(runs[i].end, shown)
+                if to > from { inks.push(Ink { text: lossy(line[from..to]), class: runs[i].class }) }
+                from = std.num.max(from, to)
+            }
+        } else if shown > 0 {
+            inks.push(Ink { text: lossy(line[..shown]), class: 0 })
+        }
+        lines.push(inks)
+    }
+}

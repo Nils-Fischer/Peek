@@ -1,0 +1,468 @@
+/// The parts of the Jupyter notebook format (nbformat 4 and 3) that Peek
+/// shows. Lenient: unknown cell types, output types and stream names do not
+/// fail the whole notebook.
+namespace peek
+
+/// `cells` holds what each cell needs besides its source, outputs and
+/// attachments. Those stay in the JSON until the cell renders: parsed, a
+/// notebook takes several times its size.
+pub struct Notebook {
+    /// The text that the cells are parts of. Empty: they are in `root`, or
+    /// are those of a script.
+    json: Vec<u8>,
+    root: std.json.Value,
+    v3: bool,
+    cells: Vec<Cell>,
+    /// Language of the code cells.
+    lang: str,
+}
+
+/// Only cells of a script have their `source` here. `height`: see
+/// `cell_height`. `from` and `to`: its place in `Notebook.json`.
+pub struct Cell { kind: CellKind, source: str, height: u64, count: Option<u64>, from: u64 = 0, to: u64 = 0 }
+
+@derive(Copy, Eq)
+pub enum CellKind { Code, Markdown, Raw, Unknown }
+
+@derive(Copy, Eq)
+pub enum OutputKind { Stream, Result, Display, Error, Unknown }
+
+/// The file is not a notebook.
+pub struct BadNotebook { reason: str }
+
+pub fn Notebook.parse(move json: Vec<u8>) -> Notebook needs { std.tasks.Tasks } fails { BadNotebook } {
+    if split(json) is .Some(parts) {
+        let (root, places) = parts
+        let cells = read_cells(json, places)
+        if cells is .Some(_) {
+            let lang = language(root)?
+            return Notebook { json: move json, root: .Null, v3: false, cells: cells ?? [], lang }
+        }
+    }
+    parse_whole(json)?
+}
+
+/// Everything but the cells, and where each cell is. None: not a plain
+/// nbformat 4 notebook, or a broken one; `parse_whole` says what is wrong.
+priv fn split(json: [u8]) -> Option<(std.json.Value, Vec<(u64, u64)>)> {
+    let places: Vec<(u64, u64)> = []
+    let rest = std.json.object()
+    let has_cells = false
+    let at = std.json.skip_ws(json, 0)
+    if at >= json.len() || json[at] != '{' { return .None }
+    at += 1
+    try {
+        while true {
+            at = std.json.skip_ws(json, at)
+            let key = std.json.get_str(json, mut at)?
+            at = std.json.skip_ws(json, at)
+            if at >= json.len() || json[at] != ':' { return .None }
+            at = std.json.skip_ws(json, at + 1)
+            if key == "worksheets" || key == "cells" && (has_cells || at >= json.len() || json[at] != '[') { return .None }
+            if key == "cells" {
+                has_cells = true
+                at = std.json.skip_ws(json, at + 1)
+                while at < json.len() && json[at] != ']' {
+                    let from = at
+                    std.json.skip_value_at(json, mut at, 2)?
+                    places.push((from, at))
+                    at = std.json.skip_ws(json, at)
+                    if at < json.len() && json[at] == ',' {
+                        at = std.json.skip_ws(json, at + 1)
+                        if at < json.len() && json[at] == ']' { return .None }
+                    } else if at < json.len() && json[at] != ']' { return .None }
+                }
+                at += 1
+            } else {
+                let from = at
+                std.json.skip_value_at(json, mut at, 1)?
+                rest.push(key, std.json.Value.parse_bytes(json[from..at])?)
+            }
+            at = std.json.skip_ws(json, at)
+            if at >= json.len() { return .None }
+            at += 1
+            if json[at - 1] == '}' { break }
+            if json[at - 1] != ',' { return .None }
+        }
+    } catch { std.json.Bad { .. } => return .None }
+    if !has_cells || std.json.skip_ws(json, at) < json.len() { return .None }
+    let root = rest.finish()
+    if is_v3(root) { .None } else { .Some((root, places)) }
+}
+
+/// Cells that one task reads.
+priv const READ_CELLS: u64 = 64
+
+/// None: a cell is broken.
+priv fn read_cells(json: [u8], places: [(u64, u64)]) -> Option<Vec<Cell>> needs { std.tasks.Tasks } {
+    let tasks: Vec<u64> = []
+    let i: u64 = 0
+    while i < places.len() { tasks.push(i); i += READ_CELLS }
+    let done = std.tasks.par_map_dynamic(tasks.view_of(), 1, { t => read_part(json, places[t..std.num.min(t + READ_CELLS, places.len())]) })
+    let cells: Vec<Cell> = []
+    for part in move done {
+        let Some(part) = part else { return .None }
+        for c in move part { cells.push(move c) }
+    }
+    .Some(cells)
+}
+
+priv fn read_part(json: [u8], places: [(u64, u64)]) -> Option<Vec<Cell>> {
+    let cells: Vec<Cell> = []
+    for p in places {
+        let cell = try { read_cell(std.json.Value.parse_bytes(json[p.0..p.1])?, false)? } catch { _ => return .None }
+        cell.from = p.0
+        cell.to = p.1
+        cells.push(move cell)
+    }
+    .Some(cells)
+}
+
+priv fn parse_whole(json: [u8]) -> Notebook fails { BadNotebook } {
+    let root = try { std.json.Value.parse_bytes(json)? } catch { std.json.Bad { .. } => fail BadNotebook { reason: "the JSON has an error" } }
+    if !root.is_object() { fail BadNotebook { reason: "the JSON is not an object" } }
+    let v3 = is_v3(root)
+    let cells: Vec<Cell> = []
+    if cell_list(root, v3) is .Some(list) {
+        if !list.is_array() { fail BadNotebook { reason: "`cells` is not a list" } }
+        for i in 0..list.len() {
+            let Some(cell) = list.at_view(i) else { break }
+            cells.push(read_cell(cell, v3)?)
+        }
+    } else if !v3 { fail BadNotebook { reason: "it has no `cells`" } }
+    let lang = language(root)?
+    Notebook { json: [], root: move root, v3, cells: move cells, lang }
+}
+
+priv fn is_v3(root: std.json.Value) -> bool {
+    let Some(v) = root.get_view("nbformat") else { return false }
+    v.as_u64() == .Some(3)
+}
+
+/// nbformat 3 keeps cells in worksheets; Peek shows the first one.
+priv fn cell_list(root: std.json.Value, v3: bool) -> Option<view std.json.Value> {
+    if !v3 { return root.get_view("cells") }
+    let Some(sheets) = root.get_view("worksheets") else { return .None }
+    let Some(first) = sheets.at_view(0) else { return .None }
+    first.get_view("cells")
+}
+
+priv fn read_cell(cell: std.json.Value, v3: bool) -> Cell fails { BadNotebook } {
+    let Some(name) = str_field(cell, "cell_type") else { fail BadNotebook { reason: "a cell has no type" } }
+    let kind: CellKind = match name {
+        "code" => .Code,
+        "markdown" => .Markdown,
+        "raw" => .Raw,
+        "heading" => if v3 { .Markdown } else { .Unknown },
+        // Raw HTML is valid Markdown.
+        "html" => if v3 { .Markdown } else { .Unknown },
+        _ => .Unknown,
+    }
+    if kind == .Unknown { return Cell { kind, source: "", height: 0, count: .None } }
+    let Some(source) = cell_source(cell, v3) else { fail BadNotebook { reason: "a cell has no source" } }
+    if kind == .Code { check_outputs(cell, v3)? }
+    let old = v3 && kind == .Code
+    let count: Option<u64> = if kind != .Code { .None } else if old && cell.get_view("prompt_number") is .Some(_) { number(cell, "prompt_number")? } else { number(cell, "execution_count")? }
+    Cell { kind, source: "", height: cell_height(kind, std.bytes.of_str(source), cell.get_view("outputs"), v3), count }
+}
+
+pub fn cell_source(cell: std.json.Value, v3: bool) -> Option<str> {
+    if !v3 { return text_field(cell, "source") }
+    let kind = str_field(cell, "cell_type") ?? ""
+    if kind == "heading" {
+        let level = std.num.max(std.num.min(count_field(cell, "level") ?? 1, 6), 1)
+        let source = "${"#".repeat(level)} "
+        source.push(joined_lines(text_field(cell, "source") ?? ""))
+        return .Some(source)
+    }
+    if kind != "code" { return text_field(cell, "source") }
+    if cell.get_view("input") is .None { .Some("") } else { text_field(cell, "input") }
+}
+
+/// Finds broken outputs before the page starts: rendering cannot fail.
+priv fn check_outputs(cell: std.json.Value, v3: bool) fails { BadNotebook } {
+    let Some(outputs) = cell.get_view("outputs") else { return }
+    if !outputs.is_array() { fail BadNotebook { reason: "`outputs` is not a list" } }
+    for i in 0..outputs.len() {
+        let Some(o) = outputs.at_view(i) else { break }
+        if str_field(o, "output_type") is .None { fail BadNotebook { reason: "an output has no type" } }
+        match output_kind(o, v3) {
+            .Stream => if text_field(o, "text") is .None { fail BadNotebook { reason: "a stream output has no text" } },
+            .Result => { let _ = number(o, "execution_count")? },
+            .Error => if o.get_view("traceback") is .Some(t) && !t.is_array() { fail BadNotebook { reason: "a traceback is not a list" } },
+            .Display | .Unknown => (),
+        }
+    }
+}
+
+priv fn number(v: std.json.Value, key: str) -> Option<u64> fails { BadNotebook } {
+    let Some(n) = v.get_view(key) else { return .None }
+    if n.is_null() { return .None }
+    if n.as_u64() is .Some(n) { return .Some(n) }
+    fail BadNotebook { reason: "`$key` is not a count" }
+}
+
+pub fn count_field(v: std.json.Value, key: str) -> Option<u64> {
+    let Some(n) = v.get_view(key) else { return .None }
+    n.as_u64()
+}
+
+pub fn str_field(v: std.json.Value, key: str) -> Option<str> {
+    let Some(s) = v.get_view(key) else { return .None }
+    s.as_str()
+}
+
+/// Text stored as one string or as a list of lines.
+pub fn text_field(v: std.json.Value, key: str) -> Option<str> {
+    let Some(t) = v.get_view(key) else { return .None }
+    text_of(t)
+}
+
+pub fn text_of(v: std.json.Value) -> Option<str> {
+    if v.is_str() { return v.as_str() }
+    if !v.is_array() { return .None }
+    let out = ""
+    for i in 0..v.len() {
+        let Some(part) = v.at_view(i) else { break }
+        if part.as_str_view() is .Some(s) { out.push(s) }
+    }
+    .Some(out)
+}
+
+priv fn language(root: std.json.Value) -> str fails { BadNotebook } {
+    let Some(meta) = root.get_view("metadata") else { return "python" }
+    if !meta.is_object() { fail BadNotebook { reason: "`metadata` is not an object" } }
+    if meta.get_view("language_info") is .Some(info) && !info.is_null() {
+        let Some(name) = str_field(info, "name") else { fail BadNotebook { reason: "the language has no name" } }
+        return plain_language(name)
+    }
+    let Some(kernel) = meta.get_view("kernelspec") else { return "python" }
+    plain_language(str_field(kernel, "language") ?? "python")
+}
+
+priv fn plain_language(name: str) -> str {
+    match name { "ipython" | "ipython3" => "python", _ => lower(std.bytes.of_str(name)) }
+}
+
+/// The JSON of cell `i`; none in a script.
+pub fn Notebook.node(nb: Notebook, i: u64) -> Option<view std.json.Value> {
+    let Some(list) = cell_list(nb.root, nb.v3) else { return .None }
+    list.at_view(i)
+}
+
+pub fn output_kind(o: std.json.Value, v3: bool) -> OutputKind {
+    let Some(kind) = str_field(o, "output_type") else { return .Unknown }
+    match kind {
+        "stream" => .Stream,
+        "execute_result" => .Result,
+        "pyout" => if v3 { .Result } else { .Unknown },
+        "display_data" | "update_display_data" => .Display,
+        "error" => .Error,
+        "pyerr" => if v3 { .Error } else { .Unknown },
+        _ => .Unknown,
+    }
+}
+
+pub fn output_count(o: std.json.Value, v3: bool) -> Option<u64> {
+    if v3 && count_field(o, "prompt_number") is .Some(n) { return .Some(n) }
+    count_field(o, "execution_count")
+}
+
+pub fn is_stderr(o: std.json.Value, v3: bool) -> bool {
+    if v3 && str_field(o, "stream") is .Some(name) { return name == "stderr" }
+    str_field(o, "name") == .Some("stderr")
+}
+
+
+/// Whether the data of `o` is in `o` itself.
+pub fn is_short(o: std.json.Value, v3: bool) -> bool {
+    if !v3 { return false }
+    match str_field(o, "output_type") { .Some("pyout") | .Some("display_data") => true, _ => false }
+}
+
+/// nbformat 3 short output keys and their MIME types.
+priv const SHORT_KEYS: [(str, str); 9] = [
+    ("png", "image/png"),
+    ("jpeg", "image/jpeg"),
+    ("svg", "image/svg+xml"),
+    ("html", "text/html"),
+    ("latex", "text/latex"),
+    ("text", "text/plain"),
+    ("javascript", "application/javascript"),
+    ("json", "application/json"),
+    ("pdf", "application/pdf"),
+]
+
+priv fn short_key(mime: str) -> str {
+    for (short, long) in SHORT_KEYS { if long == mime { return short.clone() } }
+    ""
+}
+
+/// The content of type `mime` in `data`.
+pub fn mime_view(data: std.json.Value, short: bool, mime: str) -> Option<view std.json.Value> {
+    if data.get_view(mime) is .Some(v) { return .Some(v) }
+    if short { data.get_view(short_key(mime)) } else { .None }
+}
+
+pub fn mime_text(data: std.json.Value, short: bool, mime: str) -> Option<str> {
+    let Some(v) = mime_view(data, short, mime) else { return .None }
+    text_of(v)
+}
+
+/// The first MIME type in `data` that starts with one of `prefixes`.
+pub fn mime_with_prefix(data: std.json.Value, short: bool, prefixes: [str]) -> Option<str> {
+    let std.json.Value.Object { keys, .. } = data else { return .None }
+    for i in 0..keys.len() {
+        let mime = keys[i].clone()
+        if short && !mime.contains("/") { for (s, long) in SHORT_KEYS { if s == mime { mime = long.clone() } } }
+        if !mime.contains("/") { continue }
+        for p in prefixes { if mime.starts_with(p) { return .Some(mime) } }
+    }
+    .None
+}
+
+/// Text for a screen reader: the start of the plain text.
+pub fn image_alt(data: std.json.Value, short: bool) -> str {
+    let Some(text) = mime_text(data, short, "text/plain") else { return "" }
+    let b = std.bytes.of_str(text)
+    lossy(b[..floor_char(b, 1024)])
+}
+
+/// Largest width or height Peek puts on an image, in CSS pixels. Sizes come
+/// from the notebook, which is untrusted.
+pub const MAX_SIDE: u64 = 16_384
+
+/// Displayed size of an image output, from output metadata such as
+/// `{"image/png": {"width": 400, "height": 300}}` (IPython's retina figures).
+/// Zero: not known.
+pub fn image_size(o: std.json.Value, short: bool, mime: str) -> (u64, u64) {
+    let Some(meta) = o.get_view("metadata") else { return (0, 0) }
+    if short && meta.get_view(short_key(mime)) is .Some(size) { return (side(size, "width"), side(size, "height")) }
+    let Some(size) = meta.get_view(mime) else { return (0, 0) }
+    (side(size, "width"), side(size, "height"))
+}
+
+priv fn side(size: std.json.Value, key: str) -> u64 {
+    let Some(v) = size.get_view(key) else { return 0 }
+    let n = v.as_f64() ?? 0.0
+    if !(n >= 1.0) { 0 } else if n >= 16384.0 { MAX_SIDE } else { n.to_u64() }
+}
+
+/// The lines of `text` joined with spaces.
+priv fn joined_lines(text: str) -> str {
+    let b = std.bytes.of_str(text)
+    let out = std.bytes.Bytes.new()
+    let at: u64 = 0
+    while at < b.len() {
+        let end = line_end(b, at)
+        if at > 0 { out.push_byte(' ') }
+        let stop = end
+        if b[at..stop].ends_with(b"\n") { stop -= 1; if b[at..stop].ends_with(b"\r") { stop -= 1 } }
+        out.push_bytes(b[at..stop])
+        at = end
+    }
+    out.into_str_lossy()
+}
+
+/// Lines in `s`; at least one.
+pub fn line_count(s: [u8]) -> u64 { std.num.max(s.count_byte('\n') + if s.len() == 0 || s.ends_with(b"\n") { 0 } else { 1 }, 1) }
+
+/// Most cells a script may split into; a file with more shows as plain code,
+/// so that marker lines alone cannot make a huge page.
+priv const SCRIPT_CELLS: u64 = 2_000
+
+/// Reads a script whose top-level comments mark cells (Jupytext's percent
+/// format: `# %%`, `# %% [markdown]`, `# %% Title [markdown]`). In Python,
+/// marker lines inside triple-quoted strings do not count.
+pub fn percent_script(ext: str, text: [u8]) -> Option<Notebook> {
+    let lang = match ext {
+        "py" | "pyw" | "pyi" => "python",
+        "r" => "r",
+        "jl" => "julia",
+        "sh" | "bash" | "zsh" => "bash",
+        "rb" => "ruby",
+        "ps1" => "powershell",
+        _ => return .None,
+    }
+    // The quote of the open triple-quoted string, or 0.
+    let quote: u8 = 0
+    let at: u64 = 0
+    let start: u64 = 0
+    let marked = false
+    let markdown = false
+    let cells: Vec<Cell> = []
+    while at < text.len() {
+        let end = line_end(text, at)
+        let line = text[at..end]
+        if quote == 0 && marker(line) is .Some(next) {
+            script_cell(mut cells, text[start..at], markdown)
+            if cells.len() > SCRIPT_CELLS { return .None }
+            start = end
+            marked = true
+            markdown = next
+        } else if lang == "python" { quote = python_strings(line, quote) }
+        at = end
+    }
+    if !marked { return .None }
+    script_cell(mut cells, text[start..], markdown)
+    if cells.len() > SCRIPT_CELLS { return .None }
+    .Some(Notebook { json: [], root: .Null, v3: false, cells: move cells, lang })
+}
+
+/// A cell marker, and whether the cell is Markdown.
+priv fn marker(line: [u8]) -> Option<bool> {
+    if !line.starts_with(b"# %%") { return .None }
+    let tail = line[4..]
+    if tail.len() > 0 && !std.bytes.is_space(tail[0]) { return .None }
+    let from: u64 = 0
+    while from < tail.len() {
+        while from < tail.len() && std.bytes.is_space(tail[from]) { from += 1 }
+        let end = from
+        while end < tail.len() && !std.bytes.is_space(tail[end]) { end += 1 }
+        if tail[from..end] == b"[markdown]" || tail[from..end] == b"[md]" { return .Some(true) }
+        from = end
+    }
+    .Some(false)
+}
+
+/// The quote byte of the triple-quoted Python string that is open after
+/// `line`, given the one open before it (0: none). One pass over the line; it
+/// skips one-line strings, escapes and comments. Approximate, but enough to
+/// find marker lines in strings.
+priv fn python_strings(line: [u8], before: u8) -> u8 {
+    let open = before
+    let i: u64 = 0
+    while i < line.len() {
+        let c = line[i]
+        let triple = i + 2 < line.len() && line[i + 1] == c && line[i + 2] == c
+        if open != 0 {
+            if c == '\\' { i += 2 } else if c == open && triple { open = 0; i += 3 } else { i += 1 }
+        } else if c == '#' {
+            return 0
+        } else if c == '"' || c == '\'' {
+            if triple {
+                open = c
+                i += 3
+            } else {
+                i += 1
+                while i < line.len() && line[i] != c && line[i] != '\n' { i += if line[i] == '\\' { 2 } else { 1 } }
+                i += 1
+            }
+        } else { i += 1 }
+    }
+    open
+}
+
+priv fn script_cell(mut cells: Vec<Cell>, source: [u8], markdown: bool) {
+    if is_blank(source) { return }
+    if !markdown { return cells.push(Cell { kind: .Code, source: lossy(source), height: cell_height(.Code, source, .None, false), count: .None }) }
+    let out = std.bytes.Bytes.with_capacity(source.len())
+    let at: u64 = 0
+    while at < source.len() {
+        let end = line_end(source, at)
+        let line = source[at..end]
+        out.push_bytes(if line.starts_with(b"# ") { line[2..] } else if line.trim_ascii_end() == b"#" && line[0] == '#' { line[1..] } else { line })
+        at = end
+    }
+    if !is_blank(out.view_of()) { cells.push(Cell { kind: .Markdown, height: cell_height(.Markdown, out.view_of(), .None, false), source: out.into_str_lossy(), count: .None }) }
+}

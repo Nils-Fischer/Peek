@@ -1,0 +1,358 @@
+/// The bytes that a match of a pattern can start with, and one that it needs.
+/// The parser uses them to pass over most patterns without a call to the regex
+/// engine, so a set may hold too many bytes but never too few. What this file
+/// does not know well gives no answer.
+namespace peek.grammars
+
+/// What a part of a pattern says about the place where it starts.
+priv struct First {
+    /// The bytes that can stand there: 256 flags, and three for characters
+    /// outside of ASCII: spaces, letters and digits, others.
+    set: Vec<bool>,
+    /// ASCII characters without which it cannot match, at its place or after.
+    needs: Vec<bool>,
+    /// It may match nothing.
+    empty: bool,
+    /// It never takes a byte itself, and says nothing about the next one.
+    zero: bool,
+    /// It matches only at the start of the line.
+    anchored: bool,
+}
+
+priv struct Reading { i: u64, sure: bool }
+
+@derive(Copy)
+priv struct Flags { icase: bool, extended: bool }
+
+/// What the parser knows of a pattern.
+priv struct Hint {
+    /// None: a match can be empty or start with anything.
+    set: Option<Vec<bool>>,
+    /// It matches only at the start of a line.
+    anchored: bool,
+    /// A character that the rest of the line must have, or 0.
+    needs: u8,
+}
+
+fn hint(pattern: str) -> Hint {
+    let bytes = std.bytes.of_str(pattern)
+    let c = bytes.view_of()
+    let r = Reading { i: 0, sure: true }
+    let f = alternatives(c, mut r, Flags { icase: false, extended: false })
+    if !r.sure || r.i < c.len() { return Hint { set: .None, anchored: false, needs: 0 } }
+    // The rarest in code comes first.
+    let needs: u8 = 0
+    for k in b"`~@^$%?!&|\\+#<>[]*{}'/;=:\"()-,._0123456789ZQXJKVWYGBPHFUMDCLRNSIOATEzqxjkvwygbphfumdclrnsioate" {
+        if f.needs[k.to_u64()] { needs = k; break }
+    }
+    Hint { set: if f.empty { .None } else { .Some(f.set.view_of()[..256].to_vec()) }, anchored: f.anchored, needs }
+}
+
+/// The set of a part of a pattern. None: it can be empty or anything.
+priv fn first_of(c: [u8], flags: Flags) -> Option<Vec<bool>> {
+    let r = Reading { i: 0, sure: true }
+    let f = alternatives(c, mut r, flags)
+    if !r.sure || r.i < c.len() || f.empty { .None } else { .Some(f.set.clone()) }
+}
+
+priv fn nothing() -> First { First { set: Vec.filled(SIZE, false), needs: Vec.filled(128, false), empty: true, zero: true, anchored: false } }
+
+priv fn add(mut set: Vec<bool>, from: u64, to: u64) { for k in from..to + 1 { set[k] = true } }
+
+/// All bytes, or all of characters outside of ASCII.
+priv fn any(mut set: Vec<bool>) { add(mut set, 0, SIZE - 1) }
+priv fn wide(mut set: Vec<bool>) { add(mut set, 128, SIZE - 1) }
+priv fn wide_of(mut set: Vec<bool>, kind: u64) { add(mut set, 128, 255); set[kind] = true }
+priv const SIZE: u64 = 259
+priv const SPACES: u64 = 256
+priv const LETTERS: u64 = 257
+
+priv fn join(mut a: Vec<bool>, b: Vec<bool>) { for k in 0..SIZE { a[k] = a[k] || b[k] } }
+
+/// Alternatives up to a closing parenthesis or the end.
+priv fn alternatives(c: [u8], mut r: Reading, flags: Flags) -> First {
+    let flags = flags
+    let out = First { set: Vec.filled(SIZE, false), needs: Vec.filled(128, true), empty: false, zero: true, anchored: true }
+    while r.sure {
+        let parts: Vec<First> = []
+        while r.sure && r.i < c.len() && c[r.i] != '|' && c[r.i] != ')' { part(c, mut r, mut flags, mut parts) }
+        let all = sequence(parts)
+        join(mut out.set, all.set)
+        for k in 0..128 { out.needs[k] = out.needs[k] && all.needs[k] }
+        out.empty = out.empty || all.empty
+        out.zero = out.zero && all.zero
+        out.anchored = out.anchored && all.anchored
+        if at(c, r.i) != '|' { break }
+        r.i += 1
+    }
+    out
+}
+
+/// Parts after each other, from the last to the first.
+priv fn sequence(parts: Vec<First>) -> First {
+    let rest = nothing()
+    let i = parts.len()
+    while i > 0 {
+        i -= 1
+        let p: view First = parts[i]
+        for k in 0..128 { rest.needs[k] = rest.needs[k] || p.needs[k] }
+        if p.zero {
+            rest.anchored = rest.anchored || p.anchored
+            // A look ahead: both it and the rest must agree with the byte.
+            if !p.empty {
+                for k in 0..SIZE { rest.set[k] = p.set[k] && (rest.empty || rest.set[k]) }
+                rest.empty = false
+            }
+            continue
+        }
+        if p.empty {
+            join(mut rest.set, p.set)
+            rest.anchored = false
+        } else {
+            rest.set = p.set.clone()
+            rest.empty = false
+            rest.anchored = p.anchored
+        }
+        rest.zero = false
+    }
+    rest
+}
+
+/// Reads one part with its repetition.
+priv fn part(c: [u8], mut r: Reading, mut flags: Flags, mut parts: Vec<First>) {
+    if flags.extended {
+        if std.bytes.is_space(c[r.i]) { r.i += 1; return }
+        if c[r.i] == '#' {
+            while r.i < c.len() && c[r.i] != '\n' { r.i += 1 }
+            return
+        }
+    }
+    let Some(p) = atom(c, mut r, mut flags) else { return }
+    let p = p
+    while r.sure {
+        while flags.extended && r.i < c.len() && std.bytes.is_space(c[r.i]) { r.i += 1 }
+        let k = at(c, r.i)
+        if k == '*' || k == '?' { p.empty = true; p.anchored = false; p.needs = Vec.filled(128, false); r.i += 1 }
+        else if k == '+' { r.i += 1 }
+        else if k == '{' && braces_end(c, r.i) is .Some(end) {
+            if c[r.i + 1] == '0' || c[r.i + 1] == ',' { p.empty = true; p.anchored = false; p.needs = Vec.filled(128, false) }
+            r.i = end
+        } else { break }
+    }
+    // An optional look ahead says nothing.
+    if p.zero && p.empty { p.set = Vec.filled(SIZE, false) }
+    parts.push(move p)
+}
+
+/// The end of a repetition such as `{2,3}`.
+priv fn braces_end(c: [u8], i: u64) -> Option<u64> {
+    let j = i + 1
+    while at(c, j) >= '0' && at(c, j) <= '9' || at(c, j) == ',' { j += 1 }
+    if at(c, j) == '}' && j > i + 1 && c[i + 1..j].any({ k => k != ',' }) { .Some(j + 1) } else { .None }
+}
+
+/// One character, class or group. None: only flags.
+priv fn atom(c: [u8], mut r: Reading, mut flags: Flags) -> Option<First> {
+    let k = c[r.i]
+    if k == '(' { return group(c, mut r, mut flags) }
+    let f = First { set: Vec.filled(SIZE, false), needs: Vec.filled(128, false), empty: false, zero: false, anchored: false }
+    if k == '[' { class_set(c, mut r, flags, mut f.set); f.needs = single(f.set); return .Some(move f) }
+    if k == '.' { any(mut f.set); r.i += 1; return .Some(move f) }
+    if k == '^' || k == '$' { r.i += 1; return .Some(nothing()) }
+    if k == '\\' {
+        let e = at(c, r.i + 1)
+        if e == 'A' || e == 'b' || e == 'B' || e == 'z' || e == 'Z' {
+            r.i += 2
+            return .Some(First { anchored: e == 'A', ..nothing() })
+        }
+        if e >= '1' && e <= '9' {
+            r.i += 2
+            while at(c, r.i) >= '0' && at(c, r.i) <= '9' { r.i += 1 }
+            any(mut f.set)
+            f.empty = true
+            return .Some(move f)
+        }
+        if escape_set(c, mut r, mut f.set) { return .Some(move f) }
+    }
+    let Some(code) = character(c, mut r, false) else { return .None }
+    if code < 128 { f.set[code] = true } else { wide(mut f.set) }
+    if flags.icase { both_cases(mut f.set) }
+    f.needs = single(f.set)
+    .Some(move f)
+}
+
+/// The only character of a set, if it is in ASCII and there is one.
+priv fn single(set: Vec<bool>) -> Vec<bool> {
+    let out: Vec<bool> = Vec.filled(128, false)
+    let n: u64 = 0
+    for k in 0..SIZE { if set[k] { n += 1; if k < 128 { out[k] = true } } }
+    if n == 1 { out } else { Vec.filled(128, false) }
+}
+
+/// The other case of each letter, also outside of ASCII (K is a sign too).
+priv fn both_cases(mut set: Vec<bool>) {
+    let any = set[200]
+    for k in 65u64..91 {
+        if set[k] || set[k + 32] { set[k] = true; set[k + 32] = true; any = true }
+    }
+    if any { wide(mut set) }
+    if set[200] { for k in b"KkSs" { set[k.to_u64()] = true } }
+}
+
+/// Adds the set of an escape such as `\w`. False: it is no set.
+priv fn escape_set(c: [u8], mut r: Reading, mut set: Vec<bool>) -> bool {
+    let e = at(c, r.i + 1)
+    if e == 'p' {
+        let j = r.i + 2
+        while j < c.len() && c[j] != '}' { j += 1 }
+        let name = std.text.from_utf8_lossy(c[std.num.min(r.i + 3, j)..j])
+        match name {
+            "L" | "Lu" | "Ll" | "Lt" | "Lo" | "Lm" | "Nl" | "Alpha" | "Alphabetic" | "Letter" => { add(mut set, 65, 90); add(mut set, 97, 122) },
+            "N" | "Nd" => add(mut set, 48, 57),
+            "Mn" | "Mc" | "M" => (),
+            _ => r.sure = false,
+        }
+        wide_of(mut set, LETTERS)
+        r.i = j + 1
+        return true
+    }
+    let one: Vec<bool> = Vec.filled(SIZE, false)
+    match e {
+        'd' | 'D' => add(mut one, 48, 57),
+        'w' | 'W' => { add(mut one, 48, 57); add(mut one, 65, 90); add(mut one, 97, 122); one[95] = true },
+        's' | 'S' => { add(mut one, 9, 13); one[32] = true },
+        _ => return false,
+    }
+    if e < 'a' {
+        for k in 0..128 { one[k] = !one[k] }
+        // Engines disagree on whether it is a space.
+        one[11] = true
+        wide(mut one)
+    } else { wide_of(mut one, if e == 's' { SPACES } else { LETTERS }) }
+    join(mut set, one)
+    r.i += 2
+    true
+}
+
+/// The code of one character, escaped or not.
+priv fn character(c: [u8], mut r: Reading, in_class: bool) -> Option<u64> {
+    let k = c[r.i]
+    r.i += 1
+    if k != '\\' {
+        if k >= 128 { while at(c, r.i) & 0xC0 == 0x80 { r.i += 1 } }
+        return .Some(k.to_u64())
+    }
+    let e = at(c, r.i)
+    r.i += 1
+    if e >= 128 { r.sure = false; return .None }
+    if !letter(e) && !(e >= '0' && e <= '9') && e != 0 { return .Some(e.to_u64()) }
+    match e {
+        'n' => .Some(10),
+        't' => .Some(9),
+        'r' => .Some(13),
+        'f' => .Some(12),
+        'x' => {
+            let long = at(c, r.i) == '{'
+            if long { r.i += 1 }
+            let from = r.i
+            let code: u64 = 0
+            while std.enc.hex_nibble(at(c, r.i)) is .Some(h) && (long || r.i < from + 2) { code = code * 16 + h.to_u64(); r.i += 1 }
+            if r.i == from || long && at(c, r.i) != '}' { r.sure = false }
+            if long { r.i += 1 }
+            .Some(code)
+        },
+        'b' => { if !in_class { r.sure = false }; .Some(8) },
+        _ => { r.sure = false; .None },
+    }
+}
+
+priv fn class_set(c: [u8], mut r: Reading, flags: Flags, mut out: Vec<bool>) {
+    let set: Vec<bool> = Vec.filled(SIZE, false)
+    r.i += 1
+    let negated = at(c, r.i) == '^'
+    if negated { r.i += 1 }
+    let begin = r.i
+    while r.sure {
+        if r.i >= c.len() { r.sure = false; return }
+        if c[r.i] == ']' && r.i > begin { break }
+        if c[r.i] == '[' && at(c, r.i + 1) == ':' && named_end(c, r.i) > r.i {
+            let end = named_end(c, r.i)
+            match std.text.from_utf8_lossy(c[r.i + 2..end - 2]) {
+                "alpha" | "upper" | "lower" => { add(mut set, 65, 90); add(mut set, 97, 122) },
+                "alnum" => { add(mut set, 48, 57); add(mut set, 65, 90); add(mut set, 97, 122) },
+                "digit" => add(mut set, 48, 57),
+                "xdigit" => { add(mut set, 48, 57); add(mut set, 65, 70); add(mut set, 97, 102) },
+                "space" => { add(mut set, 9, 13); set[32] = true },
+                _ => r.sure = false,
+            }
+            // Too many letters are wrong in a negated class.
+            if negated { r.sure = false }
+            wide(mut set)
+            r.i = end
+            continue
+        }
+        if c[r.i] == '\\' && escape_set(c, mut r, mut set) { continue }
+        let Some(from) = character(c, mut r, true) else { return }
+        let to = from
+        if at(c, r.i) == '-' && at(c, r.i + 1) != ']' {
+            r.i += 1
+            let Some(k) = character(c, mut r, true) else { return }
+            to = k
+        }
+        if from < 128 { add(mut set, from, std.num.min(to, 127)) }
+        if to >= 128 { wide(mut set) }
+    }
+    r.i += 1
+    if flags.icase { both_cases(mut set) }
+    if negated {
+        for k in 0..128 { set[k] = !set[k] }
+        // Letters stay out of `[^\p{L}]`, and spaces out of `[^\s]`.
+        let (spaces, letters) = (set[SPACES], set[LETTERS])
+        set[11] = set[11] || !spaces
+        wide(mut set)
+        set[SPACES] = !spaces
+        set[LETTERS] = true
+        // With both cases, a sign outside of ASCII may have added these.
+        if flags.icase { for k in b"KkSs" { set[k.to_u64()] = true } }
+    }
+    join(mut out, set)
+}
+
+/// A group, or flags for what follows (None).
+priv fn group(c: [u8], mut r: Reading, mut flags: Flags) -> Option<First> {
+    r.i += 1
+    let inner = flags
+    let ahead = false
+    let ignored = false
+    if at(c, r.i) == '*' { r.sure = false; return .None }
+    if at(c, r.i) == '?' {
+        let rest = c[r.i..]
+        if rest.starts_with(b"?:") || rest.starts_with(b"?>") { r.i += 2 }
+        else if rest.starts_with(b"?=") { r.i += 2; ahead = true }
+        else if rest.starts_with(b"?!") { r.i += 2; ignored = true }
+        else if rest.starts_with(b"?<=") || rest.starts_with(b"?<!") { r.i += 3; ignored = true }
+        else if rest.starts_with(b"?<") && letter(at(c, r.i + 2)) { while r.i < c.len() && c[r.i] != '>' { r.i += 1 }; r.i += 1 }
+        else {
+            r.i += 1
+            let on = true
+            while at(c, r.i) != ':' && at(c, r.i) != ')' {
+                match at(c, r.i) {
+                    '-' => on = false,
+                    'i' => inner.icase = on,
+                    'x' => inner.extended = on,
+                    's' | 'm' => (),
+                    _ => { r.sure = false; return .None },
+                }
+                r.i += 1
+            }
+            r.i += 1
+            if c[r.i - 1] == ')' { flags = inner; return .None }
+        }
+    }
+    let f = alternatives(c, mut r, inner)
+    if at(c, r.i) != ')' { r.sure = false; return .None }
+    r.i += 1
+    if ignored { return .Some(nothing()) }
+    if ahead { return .Some(First { zero: true, set: f.set, needs: f.needs, empty: f.empty, anchored: false }) }
+    .Some(move f)
+}

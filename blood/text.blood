@@ -1,0 +1,79 @@
+/// Small helpers on UTF-8 bytes. The renderer works on `[u8]` views, so that
+/// a large file is held once.
+namespace peek
+
+/// `s` with HTML's special characters written as entities.
+pub fn escape_into(mut out: std.bytes.Bytes, s: [u8]) {
+    let from: u64 = 0
+    for i in 0..s.len() {
+        let c = s[i]
+        if c > '>' || c != '&' && c != '<' && c != '>' && c != '"' && c != '\'' { continue }
+        out.push_bytes(s[from..i])
+        out.push_str(match c { '&' => "&amp;", '<' => "&lt;", '>' => "&gt;", '"' => "&quot;", _ => "&#39;" })
+        from = i + 1
+    }
+    out.push_bytes(s[from..])
+}
+
+pub fn escape(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len() + 16)
+    escape_into(mut out, std.bytes.of_str(s))
+    out.into_str_lossy()
+}
+
+/// The end of the line that starts at `at`, after its line break.
+pub fn line_end(text: [u8], at: u64) -> u64 {
+    if at >= text.len() { return text.len() }
+    let next = at
+    let _ = std.bytes.next_line(text, mut next)
+    next
+}
+
+/// The nearest character boundary at or before `at`.
+pub fn floor_char(s: [u8], at: u64) -> u64 {
+    if at >= s.len() { return s.len() }
+    let i = at
+    while i > 0 && s[i] & 0xC0 == 0x80 { i -= 1 }
+    i
+}
+
+/// Where the white space at the end of `s` starts.
+pub fn trimmed_end(s: [u8]) -> u64 { s.trim_ascii_end().len() }
+/// Where the text after the white space at the start of `s` starts.
+pub fn trimmed_start(s: [u8]) -> u64 { s.len() - s.trim_ascii_start().len() }
+pub fn is_blank(s: [u8]) -> bool { s.trim_ascii().len() == 0 }
+
+/// The first `c` at or after `from`, or the length.
+pub fn find_byte(s: [u8], from: u64, c: u8) -> u64 {
+    if from >= s.len() { from } else { std.bytes.find_byte(s, from, s.len(), c) }
+}
+
+/// The first `needle` at or after `from`.
+pub fn find(s: [u8], needle: [u8], from: u64) -> Option<u64> {
+    if from >= s.len() { return .None }
+    let at = std.bytes.find(s, from, s.len(), needle)
+    if at < s.len() { .Some(at) } else { .None }
+}
+
+/// A letter, digit or `_`. Letters outside ASCII count.
+pub fn is_word(c: u8) -> bool { c >= 128 || c == '_' || std.text.is_ascii_alnum(c) }
+
+pub fn lossy(s: [u8]) -> str { std.text.from_utf8_lossy(s) }
+
+/// The part of a file name after its last dot, in lower case.
+pub fn extension(name: str) -> Option<str> {
+    let at = try { name.rfind(".")? } catch { std.NotFound { .. } => return .None }
+    .Some(lower(std.bytes.of_str(name).view_of()[at + 1..]))
+}
+
+/// Largest part of a text file that Peek shows: a safety limit for memory.
+/// The text is held whole while its parts render; WebKit needs about 3 MB per
+/// MB of plain text (see `COLOURS` for colours).
+pub const TEXT_LIMIT: u64 = 134_217_728
+
+/// `s` in ASCII lower case.
+pub fn lower(s: [u8]) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for c in s { out.push_byte(std.text.ascii_lower(c)) }
+    out.into_str_lossy()
+}

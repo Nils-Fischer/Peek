@@ -1,0 +1,166 @@
+/// Markdown files and cells to HTML. Math becomes `\( \)` / `\[ \]` text for
+/// KaTeX; fenced code is highlighted. Raw HTML passes through (the page's
+/// policy blocks scripts in it). Web images become their text.
+namespace peek
+
+pub fn is_markdown(ext: str) -> bool { match ext { "md" | "markdown" | "mdown" | "mkd" | "mdx" | "rmd" | "qmd" => true, _ => false } }
+
+/// The end of the front matter at the start of a Markdown file (Jekyll,
+/// Quarto, R Markdown, MDX): YAML between `---` lines or TOML between `+++`
+/// lines. 0: there is none.
+pub fn front_matter(src: [u8]) -> u64 {
+    if !src.starts_with(b"---") && !src.starts_with(b"+++") { return 0 }
+    let at = line_end(src, 0)
+    let fence = src[..3]
+    if at == 0 || src[at - 1] != '\n' || src[..at].trim_ascii_end() != fence { return 0 }
+    while at < src.len() {
+        let end = line_end(src, at)
+        let line = src[at..end].trim_ascii_end()
+        if line == fence || fence[0] == '-' && line == b"..." { return end }
+        at = end
+    }
+    0
+}
+
+/// A block whose blocks are being written.
+priv struct Frame { node: u64, next: u64 }
+
+/// Writes `src` as HTML. `attachments`: images of the cell, linked as
+/// `attachment:<name>`. `chunks`: code in `{r}` fences are cells.
+pub fn markdown(hl: Highlighter, mut w: Work, mut out: std.bytes.Bytes, src: [u8], mut found: Found, base: str, attachments: std.json.Value, chunks: bool) {
+    // Raw HTML and bare `\begin{align}` pass through for peek.js, so check
+    // the source for its delimiters too.
+    if may_have_tex(src) { found.math = true }
+    let d = if src.count_byte('\r') > 0 { blocks(one_line_break(src)) } else { blocks(src) }
+    let notes = Notes { numbers: Map.new() }
+    let start = out.len()
+    let stack: Vec<Frame> = [Frame { node: 0, next: 0 }]
+    while stack.len() > 0 {
+        let top = stack.len() - 1
+        let i = stack[top].node
+        let parent: view Node = d.nodes[i]
+        if stack[top].next == parent.kids.len() {
+            stack.truncate(top)
+            out.push_str(match parent.sort {
+                .Quote => "</blockquote>\n",
+                .List => if parent.mark == '.' || parent.mark == ')' { "</ol>\n" } else { "</ul>\n" },
+                .Item => "</li>\n",
+                .Note => "</div>\n",
+                _ => "",
+            })
+            continue
+        }
+        let k = parent.kids[stack[top].next]
+        stack[top].next += 1
+        let n: view Node = d.nodes[k]
+        let fresh = out.len() == start || out.view_of()[out.len() - 1] == '\n'
+        let tight = n.sort == .Paragraph && parent.sort == .Item && !d.nodes[stack[top - 1].node].loose
+        if !fresh && !tight && n.sort != .Html && n.sort != .Code && n.sort != .Table && n.sort != .Nothing { out.push_str("\n") }
+        match n.sort {
+            .Quote => {
+                out.push_str(if n.alert > 0 { "<blockquote class=\"markdown-alert-${ALERTS[n.alert - 1]}\">\n" } else { "<blockquote>\n" })
+                stack.push(Frame { node: k, next: 0 })
+            },
+            .List => {
+                let ordered = n.mark == '.' || n.mark == ')'
+                out.push_str(if !ordered { "<ul>\n" } else if n.number == 1 { "<ol>\n" } else { "<ol start=\"${n.number}\">\n" })
+                stack.push(Frame { node: k, next: 0 })
+            },
+            .Item => {
+                out.push_str("<li>")
+                push_task(mut out, n.task)
+                stack.push(Frame { node: k, next: 0 })
+            },
+            .Note => {
+                let name = escape(n.label)
+                out.push_str("<div class=\"footnote-definition\" id=\"$name\"><sup class=\"footnote-definition-label\">${notes.number(n.label)}</sup>")
+                stack.push(Frame { node: k, next: 0 })
+            },
+            .Paragraph => {
+                if !tight { out.push_str("<p>") }
+                push_task(mut out, n.task)
+                inline(mut out, d, mut notes, n.text, mut found, base, attachments)
+                if !tight { out.push_str("</p>\n") }
+            },
+            .Heading => {
+                out.push_str("<h${n.number}>")
+                inline(mut out, d, mut notes, n.text, mut found, base, attachments)
+                out.push_str("</h${n.number}>\n")
+            },
+            .Code => fenced(hl, mut w, mut out, n.text, n.label, chunks),
+            .Html => link_attachments(mut out, mut found, base, attachments, n.text),
+            .Rule => out.push_str("<hr />\n"),
+            .Table => table_rows(mut out, d, mut notes, n, mut found, base, attachments),
+            _ => (),
+        }
+    }
+}
+
+priv fn push_task(mut out: std.bytes.Bytes, task: u8) {
+    if task == 1 { out.push_str("<input disabled=\"\" type=\"checkbox\"/>\n") }
+    if task == 2 { out.push_str("<input disabled=\"\" type=\"checkbox\" checked=\"\"/>\n") }
+}
+
+/// Text whose lines all end with `\n`.
+priv fn one_line_break(s: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0..s.len() {
+        if s[i] != '\r' { out.push(s[i]) } else if i + 1 == s.len() || s[i + 1] != '\n' { out.push('\n') }
+    }
+    out
+}
+
+priv fn fenced(hl: Highlighter, mut w: Work, mut out: std.bytes.Bytes, code: [u8], info: str, chunks: bool) {
+    let b = std.bytes.of_str(info)
+    let is_chunk = b.len() > 2 && b[0] == '{' && std.text.is_ascii_alpha(b[1]) && b[b.len() - 1] == '}'
+    if info.starts_with("{code-cell}") || chunks && is_chunk {
+        out.push_str("<div class=\"cell code\" style=\"contain-intrinsic-size:auto ${code.count_byte('\n') * 18 + 20}px\">")
+        code_input(hl, mut w, mut out, code, info, .None)
+        out.push_str("</div>\n")
+    } else { code_block(hl, mut w, mut out, code, info) }
+}
+
+/// Cells missing from the rows of a table are added up to this many, so that
+/// a small file cannot make a huge page.
+priv const ADDED_CELLS: u64 = 262_144
+
+priv fn table_rows(mut out: std.bytes.Bytes, d: Document, mut notes: Notes, t: Node, mut found: Found, base: str, attachments: std.json.Value) {
+    push_task(mut out, t.task)
+    out.push_str("<table><thead>")
+    let added: u64 = 0
+    let at: u64 = 0
+    while at < t.text.len() {
+        let is_head = at == 0
+        let end = find_byte(t.text, at, '\n')
+        let row = t.text.view_of()[at..end]
+        out.push_str("<tr>")
+        let i = trimmed_start(row)
+        if i < row.len() && row[i] == '|' { i += 1 }
+        for align in t.columns {
+            let missing = is_blank(row[i..])
+            if missing {
+                if added == ADDED_CELLS { break }
+                added += 1
+            }
+            out.push_str(if is_head { "<th" } else { "<td" })
+            out.push_str(match align { 'l' => " style=\"text-align: left\">", 'c' => " style=\"text-align: center\">", 'r' => " style=\"text-align: right\">", _ => ">" })
+            if !missing {
+                let stop = i
+                while stop < row.len() && !(row[stop] == '|' && (stop == 0 || row[stop - 1] != '\\')) { stop += 1 }
+                inline(mut out, d, mut notes, bar_text(row[i..stop]), mut found, base, attachments)
+                i = if stop < row.len() { stop + 1 } else { stop }
+            }
+            out.push_str(if is_head { "</th>" } else { "</td>" })
+        }
+        out.push_str(if is_head { "</tr></thead><tbody>\n" } else { "</tr>\n" })
+        at = end + 1
+    }
+    out.push_str("</tbody></table>\n")
+}
+
+/// A cell with `|` for each `\|`.
+priv fn bar_text(s: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0..s.len() { if !(s[i] == '\\' && i + 1 < s.len() && s[i + 1] == '|') { out.push(s[i]) } }
+    out
+}

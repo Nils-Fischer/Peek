@@ -1,0 +1,124 @@
+/// CSV and TSV files as a table.
+namespace peek
+
+pub const TABLE_LIMIT: u64 = 4_194_304
+priv const ROW_LIMIT: u64 = 2_000
+/// Most cells in the table. WebKit needs a few KB per table cell, so a wide
+/// table stops after fewer rows.
+priv const CELL_LIMIT: u64 = 20_000
+priv const COLUMN_LIMIT: u64 = 128
+priv const FIELD_LIMIT: u64 = 512
+priv const PART_ROWS: u64 = 64
+priv const PART_HTML: u64 = 32_768
+
+/// Reads records leniently: a quote inside an unquoted field is text, text
+/// after a closing quote stays in the field, and rows may differ in length.
+pub struct Rows {
+    delimiter: u8,
+    pos: u64,
+    /// The file was cut at `TABLE_LIMIT`.
+    cut: bool,
+    rows: u64,
+    cells: u64,
+    omitted_rows: bool,
+    cut_fields: bool,
+    /// The record's text without its quotes, and where each field ends.
+    record: Vec<u8>,
+    ends: Vec<u64>,
+}
+
+pub fn Rows.new(delimiter: u8, cut: bool) -> Rows {
+    Rows { delimiter, pos: 0, cut, rows: 0, cells: 0, omitted_rows: false, cut_fields: false, record: [], ends: [] }
+}
+
+/// Reads the next record; blank lines are skipped. False at the end.
+priv fn Rows.read(mut t: Rows, text: [u8]) -> bool {
+    t.record.clear()
+    t.ends.clear()
+    let i = t.pos
+    while i < text.len() && (text[i] == '\n' || text[i] == '\r') { i += 1 }
+    if i >= text.len() { t.pos = i; return false }
+    let start = i
+    let quoted = false
+    while i < text.len() {
+        let c = text[i]
+        if quoted {
+            if c == '"' {
+                if i + 1 < text.len() && text[i + 1] == '"' { t.record.push('"'); i += 1 } else { quoted = false }
+            } else { t.record.push(c) }
+        } else if c == t.delimiter {
+            t.ends.push(t.record.len())
+            start = i + 1
+        } else if c == '\n' || c == '\r' {
+            break
+        } else if c == '"' && i == start {
+            quoted = true
+        } else { t.record.push(c) }
+        i += 1
+    }
+    t.ends.push(t.record.len())
+    t.pos = if i < text.len() { i + 1 } else { i }
+    true
+}
+
+/// Writes the next rows. False when no rows are left.
+pub fn Rows.next(mut t: Rows, mut out: std.bytes.Bytes, text: [u8]) -> bool {
+    let start_row = t.rows
+    let start_len = out.len()
+    // The row at the cut is not complete, unless the cut falls just after a
+    // line end.
+    let partial_end = t.cut && !text.ends_with(b"\n") && !text.ends_with(b"\r")
+    while !t.omitted_rows && t.rows - start_row < PART_ROWS && out.len() - start_len < PART_HTML && t.read(text) {
+        let cells = std.num.min(t.ends.len(), COLUMN_LIMIT)
+        if partial_end && t.pos >= text.len() || t.rows == ROW_LIMIT || t.rows > 0 && t.cells + cells > CELL_LIMIT {
+            t.omitted_rows = true
+            break
+        }
+        t.rows += 1
+        t.cells += cells
+        out.push_str("<tr>")
+        if t.ends.len() > COLUMN_LIMIT { t.cut_fields = true }
+        let from: u64 = 0
+        for n in 0..cells {
+            let field = t.record.view_of()[from..t.ends[n]]
+            let end = floor_char(field, FIELD_LIMIT)
+            out.push_str(if end == field.len() && is_number(field) { "<td class=\"number\">" } else { "<td>" })
+            escape_into(mut out, field[..end])
+            if end < field.len() {
+                out.push_str("…")
+                t.cut_fields = true
+            }
+            out.push_str("</td>")
+            from = t.ends[n]
+        }
+        out.push_str("</tr>\n")
+    }
+    t.rows > start_row
+}
+
+/// A finite decimal number.
+priv fn is_number(field: [u8]) -> bool {
+    let s = field.trim_ascii()
+    let i: u64 = if s.starts_with(b"-") || s.starts_with(b"+") { 1 } else { 0 }
+    let from = i
+    let digits: u64 = 0
+    while i < s.len() && (std.text.is_ascii_digit(s[i]) || s[i] == '.') {
+        if s[i] != '.' { digits += 1 } else if s[from..i].count_byte('.') > 0 { return false }
+        i += 1
+    }
+    if digits == 0 { return false }
+    if i == s.len() { return true }
+    if s[i] != 'e' && s[i] != 'E' { return false }
+    i += 1
+    if i < s.len() && (s[i] == '-' || s[i] == '+') { i += 1 }
+    // An exponent of three digits or more may be out of range.
+    if i == s.len() { return false }
+    for c in s[i..] { if !std.text.is_ascii_digit(c) { return false } }
+    s.len() - i < 3 || try { std.num.parse_f64_bytes(s)?.is_finite() } catch { std.Malformed { .. } => false }
+}
+
+pub fn Rows.note(t: Rows) -> Option<str> {
+    let rows = if t.omitted_rows || t.cut { "Showing the first ${t.rows} rows." } else { "" }
+    if !t.cut_fields { return if rows == "" { .None } else { .Some(rows) } }
+    .Some(if rows == "" { "Some fields or columns were cut." } else { "$rows Some fields or columns were cut." })
+}
