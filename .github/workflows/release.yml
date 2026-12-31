@@ -63,7 +63,9 @@ jobs:
       - name: Test
         if: steps.existing.outputs.found != 'true'
         working-directory: blood
-        run: blood test tests/page_tests.blood --release
+        run: |
+          blood pkg fetch
+          blood test tests/page_tests.blood --release
 
       - name: Import the Developer ID identity
         if: steps.existing.outputs.found != 'true'

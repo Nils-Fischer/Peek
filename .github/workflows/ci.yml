@@ -19,6 +19,8 @@ jobs:
           echo "$RUNNER_TEMP/blood" >>"$GITHUB_PATH"
       - name: Test
         working-directory: blood
-        run: blood test tests/page_tests.blood --release
+        run: |
+          blood pkg fetch
+          blood test tests/page_tests.blood --release
       - name: Build the app
         run: ./blood/build-app.sh
